@@ -1,4 +1,4 @@
-# nf-dnaseq-ont
+# nf-dnaseq-ont-winnowmap
 
 A Nextflow pipeline for Oxford Nanopore (ONT) long-read DNA-seq: optional GPU re-basecalling with **modified-base calling**, adapter trimming, alignment, read filtering, and QC. It runs on a SLURM cluster with Apptainer containers.
 
