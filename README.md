@@ -1,10 +1,8 @@
 # nf-dnaseq-ont-winnowmap
 
-A Nextflow pipeline for Oxford Nanopore (ONT) long-read DNA-seq: optional GPU re-basecalling with **modified-base calling**, adapter trimming, Winnowmap alignment, read filtering, and QC. It runs on a SLURM cluster with Apptainer containers.
+A Nextflow pipeline for Oxford Nanopore (ONT) long-read DNA-seq: optional GPU re-basecalling with **modified-base calling**, adapter trimming, Winnowmap alignment, read filtering, and QC. It runs locally with Conda or on a SLURM cluster with Apptainer containers.
 
 Because basecalling is done with Dorado, the pipeline can call **5mC / 6mA directly from the raw signal** and carry those calls through alignment as `MM`/`ML` tags — no bisulfite, no special library prep.
-
-This guide is written for researchers who want to run the pipeline on their own data on the cluster.
 
 ---
 
@@ -77,6 +75,34 @@ flowchart TD
 | Motif discovery | `modkit motif search` | CPU | yes — `methylation.motif_search` |
 
 > **Note:** re-basecalling is by far the most expensive step — expect **6–20 hours per barcode** on one GPU with a `sup` model plus a modification model. If your reads are already basecalled with the mods you want, set `basecalling.redo: false` and start from the BAM.
+
+---
+
+## Run locally with Conda
+
+From the pipeline checkout, create and activate a Conda environment with the pipeline tools:
+
+```bash
+conda create -n ont-winnowmap --override-channels --strict-channel-priority \
+  -c conda-forge -c bioconda \
+  nextflow=26.04.6 openjdk=21 'samtools>=1.23.1' \
+  winnowmap=2.03 meryl=1.4.2 minimap2=2.28 \
+  bedtools=2.31.1 ucsc-bedgraphtobigwig=482 ont-modkit=0.6.4
+conda activate ont-winnowmap
+```
+
+For a first run, use a small samplesheet with a basecalled BAM and a reference FASTA. Create the FASTA index with `samtools faidx /path/to/reference.fa` if needed. See [Preparing your inputs](#preparing-your-inputs) for the samplesheet format.
+
+```bash
+nextflow run . -profile local \
+  --samplesheet /path/to/samplesheet.csv \
+  --reference_dir /path/to/references \
+  -output-dir results-local
+```
+
+The default run uses Winnowmap and publishes the aligned BAM and index, flagstat, and a bigWig coverage track when reads map. The local profile uses the active Conda environment for tasks and caps task requests at 4 CPUs and 4 GB for small tests.
+
+If you enable re-basecalling or trimming, or select Dorado alignment, install [Dorado 0.8.3](https://software-docs.nanoporetech.com/dorado/0.8.3/) separately and add its `bin` directory to `PATH` before launching Nextflow. For local re-basecalling, set `basecalling.model` to your local model directory or a Dorado model name.
 
 ---
 
