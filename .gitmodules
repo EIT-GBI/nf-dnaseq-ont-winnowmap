@@ -19,3 +19,9 @@
 [submodule "modules/bedtools"]
 	path = modules/bedtools
 	url = https://github.com/eit-gbi/nf-mod-bedtools.git
+[submodule "modules/meryl"]
+	path = modules/meryl
+	url = https://github.com/eit-gbi/nf-mod-meryl.git
+[submodule "modules/winnowmap"]
+	path = modules/winnowmap
+	url = https://github.com/eit-gbi/nf-mod-winnowmap.git
