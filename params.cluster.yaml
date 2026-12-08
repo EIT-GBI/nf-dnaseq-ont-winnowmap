@@ -20,16 +20,16 @@ basecalling:
   modified_bases: '4mC_5mC 6mA'
 
 alignment:
-  device: 'gpu'
-  tool: 'dorado'
+  tool: 'winnowmap'  # winnowmap, dorado or minimap2
+  kmer_size: 15      # shared by Meryl counting and Winnowmap alignment
+  distinct: 0.9998   # Meryl high-frequency k-mer threshold
 
-# adapter/primer trimming with `dorado trim`, before alignment. dorado path only.
+# Adapter/primer trimming with `dorado trim`, before any alignment path.
 # Off by default: dorado basecaller already trims, so this is for reads from elsewhere.
 trim:
   enabled: true
 
-# read filtering. dorado path -> samtools filter on the BAM (keeps tags);
-# minimap2/parabricks paths -> chopper on the FASTQ, skipped when mods were called
+# Read filtering uses samtools on the aligned BAM and preserves MM/ML tags.
 filter:
   enabled: true
   min_read_length: 1000

@@ -6,6 +6,9 @@
 include { DORADO_BASECALLER } from './modules/dorado/basecaller/main.nf'
 include { DORADO_TRIM } from './modules/dorado/trim/main.nf'
 include { DORADO_ALIGNER } from './modules/dorado/aligner/main.nf'
+include { MERYL_COUNT } from './modules/meryl/count/main.nf'
+include { MERYL_PRINT_GREATER_THAN_DISTINCT } from './modules/meryl/print_greater_than_distinct/main.nf'
+include { WINNOWMAP_WINNOWMAP } from './modules/winnowmap/winnowmap/main.nf'
 include { MINIMAP2_ALIGN } from './modules/minimap2/align/main.nf'
 include { SAMTOOLS_FASTQ } from './modules/samtools/fastq/main.nf'
 include { SAMTOOLS_FILTER } from './modules/samtools/filter/main.nf'
@@ -57,8 +60,8 @@ workflow {
 
     main:
     // Parameter validation
-    if (!(params.alignment.tool in ['dorado', 'minimap2'])) {
-        error "Invalid alignment tool: ${params.alignment.tool}. Must be 'dorado' or 'minimap2'."
+    if (!(params.alignment.tool in ['dorado', 'minimap2', 'winnowmap'])) {
+        error "Invalid alignment tool: ${params.alignment.tool}. Must be 'dorado', 'minimap2' or 'winnowmap'."
     }
 
     if (!params.samplesheet) {
@@ -153,7 +156,12 @@ workflow {
         trimmed_ch = ubam_ch
     }
 
-    // Alignment. Both tools emit tuple(meta, bam, bai).
+    // Preserve modified-base tags in FASTQ comments for the CPU aligners.
+    if (params.alignment.tool in ['minimap2', 'winnowmap']) {
+        SAMTOOLS_FASTQ(trimmed_ch)
+    }
+
+    // Alignment. All tools emit tuple(meta, bam, bai).
     if (params.alignment.tool == 'dorado') {
         aln_in = trimmed_ch.multiMap { meta, reads ->
             reads: tuple(meta, reads)
@@ -162,10 +170,35 @@ workflow {
         DORADO_ALIGNER(aln_in.reads, aln_in.fasta)
         aligned_ch = DORADO_ALIGNER.out.bam
     }
+    else if (params.alignment.tool == 'winnowmap') {
+        // Deduplicate by full reference path, including references shared by samples.
+        references_ch = sample_ch
+            .map { meta -> meta.fasta }
+            .unique { fasta -> fasta.toUriString() }
+            .map { fasta ->
+                tuple([id: fasta.baseName, fasta: fasta,
+                       kmer_size: params.alignment.kmer_size,
+                       distinct: params.alignment.distinct], fasta)
+            }
+
+        MERYL_COUNT(references_ch)
+        MERYL_PRINT_GREATER_THAN_DISTINCT(MERYL_COUNT.out.database)
+        kmers_by_reference = MERYL_PRINT_GREATER_THAN_DISTINCT.out.repetitive_kmers
+            .map { meta, kmers -> tuple(meta.fasta.toUriString(), meta.fasta, kmers) }
+
+        aln_in = SAMTOOLS_FASTQ.out.reads
+            .map { meta, reads -> tuple(meta.fasta.toUriString(), meta, reads) }
+            .combine(kmers_by_reference, by: 0)
+            .multiMap { key, meta, reads, fasta, kmers ->
+                reads: tuple(meta, reads)
+                reference: tuple(fasta, kmers)
+            }
+        WINNOWMAP_WINNOWMAP(aln_in.reads, aln_in.reference)
+        aligned_ch = WINNOWMAP_WINNOWMAP.out.bam
+    }
     else {
         // minimap2 cannot read BAM. ext.args carries -T MM,ML here and -y on
         // the aligner, so modified-base tags survive the round trip.
-        SAMTOOLS_FASTQ(trimmed_ch)
         aln_in = SAMTOOLS_FASTQ.out.reads.multiMap { meta, reads ->
             reads: tuple(meta, reads)
             fasta: faidxFor(meta)

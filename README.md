@@ -1,6 +1,6 @@
 # nf-dnaseq-ont-winnowmap
 
-A Nextflow pipeline for Oxford Nanopore (ONT) long-read DNA-seq: optional GPU re-basecalling with **modified-base calling**, adapter trimming, alignment, read filtering, and QC. It runs on a SLURM cluster with Apptainer containers.
+A Nextflow pipeline for Oxford Nanopore (ONT) long-read DNA-seq: optional GPU re-basecalling with **modified-base calling**, adapter trimming, Winnowmap alignment, read filtering, and QC. It runs on a SLURM cluster with Apptainer containers.
 
 Because basecalling is done with Dorado, the pipeline can call **5mC / 6mA directly from the raw signal** and carry those calls through alignment as `MM`/`ML` tags — no bisulfite, no special library prep.
 
@@ -24,8 +24,19 @@ flowchart TD
     F -->|true| G[DORADO_TRIM<br/><i>adapters/primers, MM/ML preserved</i>]
     F -->|false| H[untrimmed]
 
-    G --> I[DORADO_ALIGNER<br/><i>minimap2, sorted + indexed</i>]
-    H --> I
+    G --> A1{alignment.tool}
+    H --> A1
+    A1 -->|winnowmap or minimap2| FQ[SAMTOOLS_FASTQ<br/><i>-n -T MM,ML</i>]
+    FQ --> A2{alignment.tool}
+    A2 -->|winnowmap| W[WINNOWMAP_WINNOWMAP<br/><i>-y -Y, sorted + indexed</i>]
+    A2 -->|minimap2| MM[MINIMAP2_ALIGN<br/><i>-y, sorted + indexed</i>]
+    A1 -->|dorado| DA[DORADO_ALIGNER<br/><i>sorted + indexed</i>]
+    REF[distinct reference FASTAs] --> MC[MERYL_COUNT<br/><i>k=15</i>]
+    MC --> MP[MERYL_PRINT_GREATER_THAN_DISTINCT<br/><i>distinct=0.9998</i>]
+    MP -->|matching reference and k-mer list| W
+    W --> I[aligned BAM + index]
+    MM --> I
+    DA --> I
 
     I --> J{filter.enabled}
     J -->|true| K[SAMTOOLS_FILTER<br/><i>read length / mean quality</i>]
@@ -41,7 +52,7 @@ flowchart TD
 
     M --> N[SAMTOOLS_FLAGSTAT<br/><i>alignment metrics</i>]
     M --> N2[BEDTOOLS_BIGWIG<br/><i>coverage track for IGV/UCSC</i>]
-    M --> O[NANOPLOT_NANOPLOT<br/><i>read-length / quality QC</i>]
+    M --> CO[SAMTOOLS_CONSENSUS<br/><i>when consensus.enabled</i>]
     M --> P{methylation.enabled}
     P -->|true| Q[MODKIT_PILEUP<br/><i>bedMethyl: per-site % modified</i>]
     Q --> R{methylation.motif_search}
@@ -54,10 +65,13 @@ flowchart TD
 |---|---|---|---|
 | Basecalling | `dorado basecaller` | GPU | yes — `basecalling.redo` |
 | Trimming | `dorado trim` | GPU queue | yes — `trim.enabled` |
-| Alignment | `dorado aligner` (minimap2) | GPU queue | no |
+| BAM to FASTQ | `samtools fastq -n -T MM,ML` + gzip | CPU | for Winnowmap and minimap2 |
+| Reference k-mers | `meryl count` and `meryl print greater-than distinct` | CPU | for Winnowmap, once per distinct reference |
+| Alignment | Winnowmap by default, or Dorado / minimap2 | CPU for Winnowmap / minimap2, GPU queue for Dorado | required |
 | Filtering | `samtools view -e` | CPU | yes — `filter.enabled` |
 | Part merge | `samtools merge` | CPU | automatic — only for samples with >1 row |
-| QC | `samtools flagstat`, `NanoPlot` | CPU | no |
+| QC | `samtools flagstat` | CPU | always |
+| Consensus | `samtools consensus` | CPU | yes — `consensus.enabled` |
 | Coverage track | `bedtools genomecov` + `bedGraphToBigWig` | CPU | yes — `bigwig.enabled` (on by default) |
 | Per-site methylation | `modkit pileup` | CPU | yes — `methylation.enabled` |
 | Motif discovery | `modkit motif search` | CPU | yes — `methylation.motif_search` |
@@ -87,7 +101,7 @@ cd /mnt/lustre/users/$USER/data/$dataset_name
 ### 2. Fetch the params file
 
 ```bash
-curl -O https://raw.githubusercontent.com/EIT-GBI/nf-dnaseq-ont/main/params.cluster.yaml
+curl -O https://raw.githubusercontent.com/EIT-GBI/nf-dnaseq-ont-winnowmap/main/params.cluster.yaml
 ```
 
 ### 3. Edit it for your data
@@ -103,7 +117,7 @@ At minimum set `samplesheet`, `reference_dir`, and `outdir`. If you are re-basec
 ```bash
 module load nextflow
 sbatch -J nf-driver -p cpu -t 5-00:00:00 \
-  --wrap="nextflow run https://github.com/EIT-GBI/nf-dnaseq-ont.git -latest \
+  --wrap="nextflow run https://github.com/EIT-GBI/nf-dnaseq-ont-winnowmap.git -latest \
     -params-file params.cluster.yaml -profile cluster -resume"
 ```
 
@@ -140,7 +154,7 @@ If your run is small, you want to watch the progress bars live, and you don't mi
 ```bash
 tmux new -s nf              # start a named session
 module load nextflow
-nextflow run https://github.com/EIT-GBI/nf-dnaseq-ont.git -latest \
+nextflow run https://github.com/EIT-GBI/nf-dnaseq-ont-winnowmap.git -latest \
   -params-file params.cluster.yaml -profile cluster -resume
 ```
 
@@ -156,14 +170,14 @@ everything from it. There is no reads-directory mode.
 ### Start from the template
 
 ```bash
-curl -O https://raw.githubusercontent.com/EIT-GBI/nf-dnaseq-ont/main/assets/samplesheet_template.csv
+curl -O https://raw.githubusercontent.com/EIT-GBI/nf-dnaseq-ont-winnowmap/main/assets/samplesheet_template.csv
 ```
 
 That gives you one mock row to edit:
 
 ```csv
 id,sample,reads,reference
-SAMPLE1,my first sample,/path/to/reads/SAMPLE1/barcode01/reads.fastq.gz,ecoli/genome.fasta
+SAMPLE1,my first sample,/path/to/reads/SAMPLE1/barcode01/calls.bam,ecoli/genome.fasta
 ```
 
 Replace the row with one per **(sample, barcode)** — see
@@ -178,7 +192,7 @@ samplesheet: '/abs/path/to/samplesheet_template.csv'
 |---|---|---|
 | `id` | yes | Unique sample identifier (the link to LIMS/ELN); used for output filenames and the process `tag` |
 | `sample` | no | Human-readable sample name. Defaults to `id` |
-| `reads` | yes | POD5 **directory** (when `basecalling.redo: true`), or a basecalled BAM/FASTQ (when `false`) |
+| `reads` | yes | POD5 **directory** (when `basecalling.redo: true`), or a basecalled BAM with `MM`/`ML` tags for modification analysis (when `false`) |
 | `reference` | yes | Reference FASTA, **relative to `reference_dir`** (or absolute) |
 
 Relative `reads` paths resolve against the samplesheet's own directory, relative
@@ -261,13 +275,15 @@ Each reference **must be pre-indexed**:
 
 | File | Needed for |
 |---|---|
-| `*.fa.fai` | `dorado aligner` (and everything downstream) |
+| `*.fa.fai` | Required at startup for every alignment path and used by downstream reference-dependent steps |
 
 Build it once with `samtools faidx genome.fa`. Every reference in the samplesheet is resolved when the run starts, so a missing index fails within seconds rather than after hours of basecalling. To check ahead of time:
 
 ```bash
 for f in $reference_dir/**/*.fa; do [ -f "$f.fai" ] || echo "MISSING INDEX: $f"; done
 ```
+
+For Winnowmap, the pipeline creates the Meryl count database and repetitive k-mer list automatically. It deduplicates references by full path, so samples and barcodes sharing a reference reuse its list. References with the same filename in different directories are processed separately. The database and list stay in Nextflow's `work/` directory and can be reused with `-resume` when the tasks are cached.
 
 Avoid `(`, `)`, spaces and non-ASCII characters in reference filenames — they are interpolated unquoted into shell commands.
 
@@ -285,8 +301,9 @@ These live in `params.cluster.yaml`:
 | `basecalling.redo` | `true` → reads are raw POD5 and get re-basecalled on GPU; `false` → reads are already basecalled |
 | `basecalling.model` | Path to a model baked into the container, or a bare model name (Dorado downloads it — needs internet on the node) |
 | `basecalling.modified_bases` | Space-separated mod models, e.g. `'6mA'`, `'5mCG_5hmCG'`, `'5mCG_5hmCG 6mA'`. Empty string = canonical bases only |
-| `alignment.tool` | `dorado` (only option implemented) |
-| `alignment.device` | Validated but **not yet used** — all Dorado steps run on the GPU queue |
+| `alignment.tool` | `winnowmap` (default), `dorado`, or `minimap2` |
+| `alignment.kmer_size` | K-mer size shared by Meryl counting and Winnowmap `-k`; default `15`, accepted range `3`–`64` |
+| `alignment.distinct` | Fraction used by Meryl's `greater-than distinct=` filter; default `0.9998`, accepted range `0`–`1` |
 | `trim.enabled` | Run `dorado trim` before alignment |
 | `filter.enabled` | Apply the read-level filter after alignment |
 | `filter.min_read_length` | Minimum read length (bp) |
@@ -309,23 +326,32 @@ These live in `params.cluster.yaml`:
 
 ## Modified bases
 
-When `basecalling.modified_bases` is set, every read carries its methylation calls as SAM tags:
+When re-basecalling with a modification model, Dorado records modified-base calls in SAM tags. With `basecalling.redo: false`, the input BAM must already contain these calls. Setting `basecalling.modified_bases` alone does not add them to an existing BAM.
 
 | Tag | Contents |
 |---|---|
 | `MM:Z` | *Which* bases were called — e.g. `A+a?,12,45,3,...` (`A` = adenine, `a` = 6mA; the numbers are skip counts, not coordinates) |
 | `ML:B:C` | *How confident* each call is — one `uint8` per called position; probability ≈ `(value + 0.5) / 256` |
 
-Both `dorado trim` and `dorado aligner` preserve these tags, and `samtools view -e` filtering keeps them intact. Check they survived:
+The default Winnowmap path uses these steps to carry modification calls through alignment.
+
+1. `samtools fastq -n -T MM,ML` preserves read names and copies the `MM` and `ML` tags into FASTQ comments. The FASTQ is gzip-compressed.
+2. Meryl counts reference k-mers with `k=15` and exports those passing `greater-than distinct=0.9998`.
+3. Winnowmap uses `-ax map-ont -y -Y -k 15 -W <list>`. `-y` copies FASTQ comments into SAM tags, while `-Y` uses soft clipping for supplementary alignments to retain the full read sequence.
+4. Samtools sorts and indexes the aligned BAM. Optional BAM filtering and barcode merging follow.
+
+`alignment.kmer_size` changes both counting and alignment, keeping them consistent. `alignment.distinct` controls the repetitive k-mer filter. The existing Dorado alignment path accepts BAM directly, and the minimap2 path also uses FASTQ comments with `-y`.
+
+Check the published primary alignments for modification tags.
 
 ```bash
 samtools view -F 0x900 results/aligned/SAMPLE.sorted.bam | head -1 \
   | tr '\t' '\n' | grep -E '^(MM|ML):'
 ```
 
-> `-F 0x900` excludes secondary and supplementary alignments, which do not carry these tags.
+> `-F 0x900` selects primary alignments for this inspection. Inspect a read known to have modification calls; a single read without tags does not establish that tags were lost.
 >
-> Never round-trip through plain FASTQ without `samtools fastq -T MM,ML` — the calls are silently lost.
+> Tag preservation requires both `-T MM,ML` during BAM-to-FASTQ conversion and `-y` during Winnowmap alignment. The pipeline configures both.
 
 ### From per-read tags to per-site calls
 
@@ -421,7 +447,7 @@ nextflow run main.nf -params-file params.cluster.yaml -profile cluster \
 **Gotchas:**
 - Nested params use dotted notation: `--basecalling.redo false`.
 - Values with spaces must be quoted: `--basecalling.modified_bases '5mCG_5hmCG 6mA'`.
-- The examples are written as `nextflow run main.nf` for brevity, i.e. from a clone. Running from GitHub, swap that for `nextflow run https://github.com/EIT-GBI/nf-dnaseq-ont.git -latest` and submit it with `module load nextflow` then `sbatch --wrap="..."` as above.
+- The examples are written as `nextflow run main.nf` for brevity, i.e. from a clone. Running from GitHub, swap that for `nextflow run https://github.com/EIT-GBI/nf-dnaseq-ont-winnowmap.git -latest` and submit it with `module load nextflow` then `sbatch --wrap="..."` as above.
 
 ---
 
@@ -436,12 +462,12 @@ outdir/
 ├── aligned/              # sorted BAM + .bai (parts as _1/_2)
 ├── filtered/             # length/quality-filtered BAM + .bai; parts as _1/_2,
 │                         #   plus the merged <sample>.bam for multi-row samples
+├── consensus/            # consensus FASTA when consensus.enabled
 ├── bigwig/               # per-sample coverage track (.bw) for IGV / UCSC
 ├── methylation/          # bedMethyl (per-site % modified) + pileup logs
 │   └── motifs/           # de novo motif TSVs + search logs
 └── qc/
-    ├── flagstat/         # samtools flagstat metrics
-    └── nanoplot/         # NanoPlot HTML reports
+    └── flagstat/         # samtools flagstat metrics
 ```
 
 **Always verify published BAMs after a run.** If a run is aborted mid-publish, the copy can be left truncated while its index still looks complete:
@@ -454,7 +480,11 @@ Anything listed is truncated; the intact copy is still in that task's `work/` di
 
 ---
 
-## GPU notes
+## Alignment resources and GPU notes
+
+Winnowmap requests 8 CPUs, 32 GB memory and 24 hours per task. Each Meryl process requests 4 CPUs, 16 GB memory and 12 hours. These use the CPU queue in the cluster profile. Override them with `withName: WINNOWMAP_WINNOWMAP`, `withName: MERYL_COUNT`, or `withName: MERYL_PRINT_GREATER_THAN_DISTINCT` in a Nextflow config supplied with `-c`.
+
+The configured images are `ghcr.io/eit-gbi/nf-mod-meryl:latest` and `ghcr.io/eit-gbi/nf-mod-winnowmap:latest`. They must be built and accessible from the cluster. The existing `test` profile selects Dorado to preserve its regression snapshots. NanoPlot is currently disabled in the workflow.
 
 The `cluster` profile puts all Dorado steps on the GPU queue:
 
@@ -504,6 +534,6 @@ Keep the **GPU count consistent** between `--gres` and `accelerator`.
 - [x] Validate reference `.fai` files at workflow start instead of after basecalling.
 - [ ] Chunk basecalling by POD5 group so a failure costs minutes rather than a whole barcode.
 - [ ] Move `dorado trim` / `dorado aligner` off the GPU queue.
-- [ ] Implement the `alignment.device` CPU path (minimap2), or remove the parameter.
+- [x] Add Winnowmap and minimap2 CPU alignment paths, with automatic Meryl reference preparation for Winnowmap.
 - [ ] Include `conf/base.config` (currently never loaded) and add MultiQC + coverage (mosdepth) to QC.
 - [x] Add sbatch and tmux instructions for cluster runs.
