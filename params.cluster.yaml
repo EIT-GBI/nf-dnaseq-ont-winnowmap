@@ -1,7 +1,7 @@
 samplesheet: '/mnt/gbi-shared/home/cristian-soitu/data/ont/simon_samples/20260729/samplesheet.csv'
 outdir: '/mnt/gbi-shared/home/cristian-soitu/data/ont/simon_samples/20260729/results/'
 
-# root dir holding all references (each needs a samtools faidx .fai alongside it)
+# root dir holding all references and any existing FASTA indexes
 reference_dir: '/mnt/gbi-shared/home/cristian-eitgbi/data/references/misc/simon_methylation/'
 
 # Dorado re-basecalling on GPU.

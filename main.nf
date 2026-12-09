@@ -10,6 +10,7 @@ include { MERYL_COUNT } from './modules/meryl/count/main.nf'
 include { MERYL_PRINT_GREATER_THAN_DISTINCT } from './modules/meryl/print_greater_than_distinct/main.nf'
 include { WINNOWMAP_WINNOWMAP } from './modules/winnowmap/winnowmap/main.nf'
 include { MINIMAP2_ALIGN } from './modules/minimap2/align/main.nf'
+include { SAMTOOLS_FAIDX } from './modules/samtools/faidx/main.nf'
 include { SAMTOOLS_FASTQ } from './modules/samtools/fastq/main.nf'
 include { SAMTOOLS_FILTER } from './modules/samtools/filter/main.nf'
 include { SAMTOOLS_MERGE } from './modules/local/samtools/merge/main.nf'
@@ -32,18 +33,18 @@ def isAbsolutePath(path) {
     path.startsWith('/') || path ==~ /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/.*/
 }
 
-def resolvePath(value, base, what) {
+def resolvePath(value, base, what, boolean checkIfExists = true) {
     def path = "${value ?: ''}".trim()
     if (!path) {
         error "Samplesheet is missing a value for '${what}'."
     }
     if (isAbsolutePath(path)) {
-        return file(path, checkIfExists: true)
+        return file(path, checkIfExists: checkIfExists)
     }
     if (!base) {
         error "Samplesheet gives a relative path for '${what}' (${path}) but neither params.reference_dir nor a local samplesheet directory is available to resolve it against."
     }
-    file("${base.toString().replaceAll('/+$', '')}/${path}", checkIfExists: true)
+    file("${base.toString().replaceAll('/+$', '')}/${path}", checkIfExists: checkIfExists)
 }
 
 def faidxFor(meta) {
@@ -85,12 +86,10 @@ workflow {
             if (!id || !reads || !ref) {
                 error "Samplesheet needs the columns id,name,ont_r,fasta,fai -- or the older sample,reads,reference -- with one row per barcode. Got: ${row.keySet().join(',')}."
             }
-            // resolved now, so a missing index fails in seconds rather than
-            // after hours of basecalling
             def fasta = resolvePath(ref, ref_base, "fasta (sample ${id})")
             def fai = row.fai?.trim()
-                ? resolvePath(row.fai, ref_base, "fai (sample ${id})")
-                : file("${fasta.toUriString()}.fai", checkIfExists: true)
+                ? resolvePath(row.fai, ref_base, "fai (sample ${id})", false)
+                : file("${fasta.toUriString()}.fai")
 
             def info = [
                 name:     row.name?.trim() ?: row.sample?.trim() ?: id,
@@ -117,10 +116,30 @@ workflow {
             infos[0] + [id: id, ont_r: sorted, n_parts: sorted.size()]
         }
 
+    // Generate missing indexes once per reference, using its full path as the key.
+    samples_by_index = sample_ch.branch { meta ->
+        existing: meta.fai.exists()
+        missing:  true
+    }
+    samples_needing_index = samples_by_index.missing
+        .map { meta -> tuple(meta.fasta.toUriString(), meta) }
+    references_needing_index = samples_needing_index
+        .unique { uri, _meta -> uri }
+        .map { uri, meta -> tuple([id: meta.fasta.baseName, uri: uri], meta.fasta) }
+
+    SAMTOOLS_FAIDX(references_needing_index)
+
+    generated_indexes = SAMTOOLS_FAIDX.out.fai
+        .map { meta, fai -> tuple(meta.uri, fai) }
+    indexed_samples = samples_needing_index
+        .combine(generated_indexes, by: 0)
+        .map { _uri, meta, fai -> meta + [fai: fai] }
+        .mix(samples_by_index.existing)
+
     // Fan out. Whether a sample needs merging is already known (n_parts), so a
     // multi-part sample's files are <id>_1, <id>_2 ... all the way down and the
     // merged BAM takes the plain <id>. A single-part sample never gets a suffix.
-    reads_ch = sample_ch
+    reads_ch = indexed_samples
         .flatMap { meta ->
             meta.ont_r.withIndex().collect { read, i ->
                 def part_meta = meta.subMap(['name', 'fasta', 'fai', 'platform', 'preset', 'n_parts']) +

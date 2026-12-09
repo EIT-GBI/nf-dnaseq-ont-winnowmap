@@ -78,34 +78,6 @@ flowchart TD
 
 ---
 
-## Run locally with Conda
-
-From the pipeline checkout, create and activate a Conda environment with the pipeline tools:
-
-```bash
-conda create -n ont-winnowmap --override-channels --strict-channel-priority \
-  -c conda-forge -c bioconda \
-  nextflow=26.04.6 openjdk=21 'samtools>=1.23.1' \
-  winnowmap=2.03 meryl=1.4.2 minimap2=2.28 \
-  bedtools=2.31.1 ucsc-bedgraphtobigwig=482 ont-modkit=0.6.4
-conda activate ont-winnowmap
-```
-
-For a first run, use a small samplesheet with a basecalled BAM and a reference FASTA. Create the FASTA index with `samtools faidx /path/to/reference.fa` if needed. See [Preparing your inputs](#preparing-your-inputs) for the samplesheet format.
-
-```bash
-nextflow run . -profile local \
-  --samplesheet /path/to/samplesheet.csv \
-  --reference_dir /path/to/references \
-  -output-dir results-local
-```
-
-The default run uses Winnowmap and publishes the aligned BAM and index, flagstat, and a bigWig coverage track when reads map. The local profile uses the active Conda environment for tasks and caps task requests at 4 CPUs and 4 GB for small tests.
-
-If you enable re-basecalling or trimming, or select Dorado alignment, install [Dorado 0.8.3](https://software-docs.nanoporetech.com/dorado/0.8.3/) separately and add its `bin` directory to `PATH` before launching Nextflow. For local re-basecalling, set `basecalling.model` to your local model directory or a Dorado model name.
-
----
-
 ## TLDR: Run it on the cluster
 
 You do **not** need to clone the repo to run the pipeline. Nextflow can pull it straight from GitHub, so a run is four steps: make a working directory, fetch the params file, edit it, submit.
@@ -188,6 +160,34 @@ Detach with `Ctrl-b` then `d`, and come back later with `tmux attach -t nf`. If 
 
 ---
 
+## Run locally with Conda
+
+From the pipeline checkout, create and activate a Conda environment with the pipeline tools:
+
+```bash
+conda create -n ont-winnowmap --override-channels --strict-channel-priority \
+  -c conda-forge -c bioconda \
+  nextflow=26.04.6 openjdk=21 'samtools>=1.23.1' \
+  winnowmap=2.03 meryl=1.4.2 minimap2=2.28 \
+  bedtools=2.31.1 ucsc-bedgraphtobigwig=482 ont-modkit=0.6.4
+conda activate ont-winnowmap
+```
+
+For a first run, use a small samplesheet with a basecalled BAM and a reference FASTA. The pipeline builds the FASTA index if needed. See [Preparing your inputs](#preparing-your-inputs) for the samplesheet format.
+
+```bash
+nextflow run . -profile local \
+  --samplesheet /path/to/samplesheet.csv \
+  --reference_dir /path/to/references \
+  -output-dir results-local
+```
+
+The default run uses Winnowmap and publishes the aligned BAM and index, flagstat, and a bigWig coverage track when reads map. The local profile uses the active Conda environment for tasks and caps task requests at 4 CPUs and 4 GB for small tests.
+
+If you enable re-basecalling or trimming, or select Dorado alignment, install [Dorado 0.8.3](https://software-docs.nanoporetech.com/dorado/0.8.3/) separately and add its `bin` directory to `PATH` before launching Nextflow. For local re-basecalling, set `basecalling.model` to your local model directory or a Dorado model name.
+
+---
+
 ## Preparing your inputs
 
 A **samplesheet is the only way in** — set `samplesheet` and the pipeline reads
@@ -241,7 +241,7 @@ wt,wild type,/abs/path/pod5_pass/barcode42,misc/simon_methylation/wt.fa,misc/sim
 | `name` | `sample` | no | Human-readable sample name. Defaults to `id` |
 | `ont_r` | `reads` | yes | ONT reads for one barcode |
 | `fasta` | `reference` | yes | Reference FASTA |
-| `fai` | — | no | Its `samtools faidx` index. Defaults to `<fasta>.fai` |
+| `fai` | — | no | Path to an existing FASTA index. Defaults to `<fasta>.fai` |
 
 The shared schema also carries `il_r1`/`il_r2`, `av_r1`/`av_r2` and `pb_r` for
 the other platforms; this pipeline is ONT-only and ignores them.
@@ -297,17 +297,7 @@ reference_dir: "/mnt/gbi-shared/.../references/"
 and a samplesheet entry of `misc/simon_methylation/wt.fa`, the pipeline resolves
 `/mnt/gbi-shared/.../references/misc/simon_methylation/wt.fa`.
 
-Each reference **must be pre-indexed**:
-
-| File | Needed for |
-|---|---|
-| `*.fa.fai` | Required at startup for every alignment path and used by downstream reference-dependent steps |
-
-Build it once with `samtools faidx genome.fa`. Every reference in the samplesheet is resolved when the run starts, so a missing index fails within seconds rather than after hours of basecalling. To check ahead of time:
-
-```bash
-for f in $reference_dir/**/*.fa; do [ -f "$f.fai" ] || echo "MISSING INDEX: $f"; done
-```
+The pipeline uses the index from the `fai` column when supplied and looks for `<fasta>.fai` otherwise. If that file is missing, it runs `samtools faidx` once per reference and reuses the generated index across samples and barcodes that need it. Generated indexes stay in Nextflow's `work/` directory and can be reused with `-resume` when the tasks are cached.
 
 For Winnowmap, the pipeline creates the Meryl count database and repetitive k-mer list automatically. It deduplicates references by full path, so samples and barcodes sharing a reference reuse its list. References with the same filename in different directories are processed separately. The database and list stay in Nextflow's `work/` directory and can be reused with `-resume` when the tasks are cached.
 
@@ -542,7 +532,6 @@ Keep the **GPU count consistent** between `--gres` and `accelerator`.
 |---|---|
 | `Samplesheet needs the columns id,name,ont_r,fasta,fai ...` | A row missing the id, reads or reference. Fully blank rows are skipped automatically; this means a partially-filled one |
 | `Samplesheet rows for sample '<id>' disagree on ...` | Two rows share an `id` but give a different name, reference or platform. Either they are the same sample (make the values match) or they are two samples that need distinct `id`s |
-| `No such file or directory: <ref>.fa.fai` (within seconds of starting) | Missing reference index → `samtools faidx <ref>.fa` for every reference in the samplesheet |
 | `Failed to pull singularity image … 403 Forbidden` | Private GHCR package with no registry auth on the node → `apptainer remote login --username <user> docker://ghcr.io`, then pre-pull into `apptainer.cacheDir` |
 | `No POD5 or FAST5 data found in path: <dir>` | The reads path is not bound into the container → add the mount to `apptainer.runOptions` (e.g. `-B /mnt/instrument-data`) |
 | `Failed to get read N signal: null output parameter passed to C API` | POD5 data not fully readable — truncated files, or a network/object-storage mount serving partial reads. Verify with `du -sh` vs `du -sh --apparent-size`, and stage the data to local/fast storage |
@@ -557,7 +546,7 @@ Keep the **GPU count consistent** between `--gres` and `accelerator`.
 ## TODO list
 - [x] Wire `MODKIT_PILEUP` and `MODKIT_MOTIF_SEARCH` into `main.nf` for per-site methylation and motif discovery.
 - [ ] Add a targeted motif-scoring process (score named motifs per sample, all candidate offsets).
-- [x] Validate reference `.fai` files at workflow start instead of after basecalling.
+- [x] Reuse existing reference indexes and build missing ones with Samtools.
 - [ ] Chunk basecalling by POD5 group so a failure costs minutes rather than a whole barcode.
 - [ ] Move `dorado trim` / `dorado aligner` off the GPU queue.
 - [x] Add Winnowmap and minimap2 CPU alignment paths, with automatic Meryl reference preparation for Winnowmap.
