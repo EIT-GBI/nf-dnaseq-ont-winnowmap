@@ -303,7 +303,7 @@ workflow {
         ch_consensus = SAMTOOLS_CONSENSUS.out.fasta
     }
 
-    // Needs basecalling.modified_bases set, so the BAM carries MM/ML tags.
+    // Pileup uses MM/ML tags from the input BAM or a modified-base calling run.
     if (params.methylation?.enabled) {
         pileup_in = bam_ch.multiMap { meta, bam, bai ->
             bam:   tuple(meta, bam, bai)

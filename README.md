@@ -316,7 +316,7 @@ These live in `params.cluster.yaml`:
 | `outdir` | Where published results go |
 | `basecalling.redo` | `true` → reads are raw POD5 and get re-basecalled on GPU; `false` → reads are already basecalled |
 | `basecalling.model` | Path to a model baked into the container, or a bare model name (Dorado downloads it — needs internet on the node) |
-| `basecalling.modified_bases` | Space-separated mod models, e.g. `'6mA'`, `'5mCG_5hmCG'`, `'5mCG_5hmCG 6mA'`. Empty string = canonical bases only |
+| `basecalling.modified_bases` | Space-separated Dorado modification model codes, e.g. `'4mC_5mC 6mA'`. Applies when `basecalling.redo` is true. Leave empty for canonical-only calling with a simplex model |
 | `alignment.tool` | `winnowmap` (default), `dorado`, or `minimap2` |
 | `alignment.kmer_size` | K-mer size shared by Meryl counting and Winnowmap `-k`; default `15`, accepted range `3`–`64` |
 | `alignment.distinct` | Fraction used by Meryl's `greater-than distinct=` filter; default `0.9998`, accepted range `0`–`1` |
@@ -329,20 +329,23 @@ These live in `params.cluster.yaml`:
 | `bigwig.enabled` | Build a per-sample `.bw` coverage track after the merge (**default `true`**) |
 | `ucsc_dir` | Only for a **container-less local** run: directory holding `bedGraphToBigWig`. The bedtools image already bakes it in, so leave it `null` otherwise |
 
-### Models baked into `ghcr.io/eit-gbi/nf-mod-dorado`
+### Models bundled with Dorado
 
-```
-/opt/models/dna_r10.4.1_e8.2_400bps_sup@v5.0.0    -> supports 5mCG_5hmCG, 6mA
-/opt/models/dna_r10.4.1_e8.2_400bps_hac@v5.0.0    -> supports 6mA
-```
+The pipeline image `ghcr.io/eit-gbi/nf-mod-dorado:v1.0.0` runs Dorado 0.8.3. It bundles the simplex model `/opt/models/dna_r10.4.1_e8.2_400bps_sup@v5.0.0` and the following compatible modification models:
 
-`sup` is more accurate and several times slower than `hac`. Use `hac` for quick checks.
+| Code | Bundled model version |
+|---|---|
+| `4mC_5mC` | `v2` |
+| `5mCG_5hmCG` | `v2.0.1` |
+| `6mA` | `v2` |
+
+For models under `/opt/models/`, the pipeline tells Dorado to look there for the bundled modification weights. Other models, including HAC and the compatible SUP `5mC_5hmC` model, need to be supplied separately or downloaded to a writable model directory. See the [Dorado 0.8.3 model list](https://software-docs.nanoporetech.com/dorado/0.8.3/models/list/).
 
 ---
 
 ## Modified bases
 
-When re-basecalling with a modification model, Dorado records modified-base calls in SAM tags. With `basecalling.redo: false`, the input BAM must already contain these calls. Setting `basecalling.modified_bases` alone does not add them to an existing BAM.
+When `basecalling.redo: true`, put the requested model codes in `basecalling.modified_bases` and Dorado records the calls in SAM tags. With `basecalling.redo: false`, methylation analysis uses the tags already present in the input BAM.
 
 | Tag | Contents |
 |---|---|
@@ -446,11 +449,11 @@ nextflow run main.nf -params-file params.cluster.yaml -profile cluster \
   --basecalling.redo false -resume
 ```
 
-Call a different modification set:
+Re-basecall POD5 reads with the bundled 5mCG/5hmCG and 6mA models:
 
 ```bash
 nextflow run main.nf -params-file params.cluster.yaml -profile cluster \
-  --basecalling.modified_bases '5mCG_5hmCG 6mA' -resume
+  --basecalling.redo true --basecalling.modified_bases '5mCG_5hmCG 6mA' -resume
 ```
 
 Loosen the read filter:
