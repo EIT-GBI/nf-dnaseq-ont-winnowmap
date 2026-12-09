@@ -57,6 +57,65 @@ def sampleMeta(meta) {
 }
 
 
+def faidxInputs(samples) {
+    def samples_by_index = samples.branch { meta ->
+        existing: meta.fai.exists()
+        missing:  true
+    }
+    def missing = samples_by_index.missing
+        .map { meta -> tuple(meta.fasta.toUriString(), meta) }
+
+    // Generate one index per full reference path.
+    def references = missing
+        .unique { uri, _meta -> uri }
+        .map { uri, meta -> tuple([id: meta.fasta.baseName, uri: uri], meta.fasta) }
+
+    [references: references, missing: missing, existing: samples_by_index.existing]
+}
+
+def readsWithIndexes(index_inputs, generated_indexes) {
+    def indexes_by_reference = generated_indexes
+        .map { meta, fai -> tuple(meta.uri, fai) }
+
+    index_inputs.missing
+        .combine(indexes_by_reference, by: 0)
+        .map { _uri, meta, fai -> meta + [fai: fai] }
+        .mix(index_inputs.existing)
+        .flatMap { meta ->
+            // Multi-barcode samples use numbered IDs until their reads are merged.
+            meta.ont_r.withIndex().collect { read, i ->
+                def part_meta = meta.subMap(['name', 'fasta', 'fai', 'platform', 'preset', 'n_parts']) +
+                    [id: meta.n_parts > 1 ? "${meta.id}_${i + 1}" : meta.id, sample: meta.id]
+                tuple(part_meta, read)
+            }
+        }
+}
+
+def merylReferences(samples, alignment) {
+    samples
+        .map { meta -> meta.fasta }
+        .unique { fasta -> fasta.toUriString() }
+        .map { fasta ->
+            tuple([id: fasta.baseName, fasta: fasta,
+                   kmer_size: alignment.kmer_size,
+                   distinct: alignment.distinct], fasta)
+        }
+}
+
+def winnowmapInputs(reads, repetitive_kmers) {
+    def kmers_by_reference = repetitive_kmers
+        .map { meta, kmers -> tuple(meta.fasta.toUriString(), meta.fasta, kmers) }
+
+    reads
+        .map { meta, fastq -> tuple(meta.fasta.toUriString(), meta, fastq) }
+        .combine(kmers_by_reference, by: 0)
+        .multiMap { _uri, meta, fastq, fasta, kmers ->
+            reads: tuple(meta, fastq)
+            reference: tuple(fasta, kmers)
+        }
+}
+
+
 workflow {
 
     main:
@@ -116,37 +175,9 @@ workflow {
             infos[0] + [id: id, ont_r: sorted, n_parts: sorted.size()]
         }
 
-    // Generate missing indexes once per reference, using its full path as the key.
-    samples_by_index = sample_ch.branch { meta ->
-        existing: meta.fai.exists()
-        missing:  true
-    }
-    samples_needing_index = samples_by_index.missing
-        .map { meta -> tuple(meta.fasta.toUriString(), meta) }
-    references_needing_index = samples_needing_index
-        .unique { uri, _meta -> uri }
-        .map { uri, meta -> tuple([id: meta.fasta.baseName, uri: uri], meta.fasta) }
-
-    SAMTOOLS_FAIDX(references_needing_index)
-
-    generated_indexes = SAMTOOLS_FAIDX.out.fai
-        .map { meta, fai -> tuple(meta.uri, fai) }
-    indexed_samples = samples_needing_index
-        .combine(generated_indexes, by: 0)
-        .map { _uri, meta, fai -> meta + [fai: fai] }
-        .mix(samples_by_index.existing)
-
-    // Fan out. Whether a sample needs merging is already known (n_parts), so a
-    // multi-part sample's files are <id>_1, <id>_2 ... all the way down and the
-    // merged BAM takes the plain <id>. A single-part sample never gets a suffix.
-    reads_ch = indexed_samples
-        .flatMap { meta ->
-            meta.ont_r.withIndex().collect { read, i ->
-                def part_meta = meta.subMap(['name', 'fasta', 'fai', 'platform', 'preset', 'n_parts']) +
-                    [id: meta.n_parts > 1 ? "${meta.id}_${i + 1}" : meta.id, sample: meta.id]
-                tuple(part_meta, read)
-            }
-        }
+    index_in = faidxInputs(sample_ch)
+    SAMTOOLS_FAIDX(index_in.references)
+    reads_ch = readsWithIndexes(index_in, SAMTOOLS_FAIDX.out.fai)
 
     // Declared up front so publish: can name them even when a branch is off.
     ch_basecalled = channel.empty()
@@ -190,28 +221,14 @@ workflow {
         aligned_ch = DORADO_ALIGNER.out.bam
     }
     else if (params.alignment.tool == 'winnowmap') {
-        // Deduplicate by full reference path, including references shared by samples.
-        references_ch = sample_ch
-            .map { meta -> meta.fasta }
-            .unique { fasta -> fasta.toUriString() }
-            .map { fasta ->
-                tuple([id: fasta.baseName, fasta: fasta,
-                       kmer_size: params.alignment.kmer_size,
-                       distinct: params.alignment.distinct], fasta)
-            }
-
+        references_ch = merylReferences(sample_ch, params.alignment)
         MERYL_COUNT(references_ch)
         MERYL_PRINT_GREATER_THAN_DISTINCT(MERYL_COUNT.out.database)
-        kmers_by_reference = MERYL_PRINT_GREATER_THAN_DISTINCT.out.repetitive_kmers
-            .map { meta, kmers -> tuple(meta.fasta.toUriString(), meta.fasta, kmers) }
 
-        aln_in = SAMTOOLS_FASTQ.out.reads
-            .map { meta, reads -> tuple(meta.fasta.toUriString(), meta, reads) }
-            .combine(kmers_by_reference, by: 0)
-            .multiMap { key, meta, reads, fasta, kmers ->
-                reads: tuple(meta, reads)
-                reference: tuple(fasta, kmers)
-            }
+        aln_in = winnowmapInputs(
+            SAMTOOLS_FASTQ.out.reads,
+            MERYL_PRINT_GREATER_THAN_DISTINCT.out.repetitive_kmers
+        )
         WINNOWMAP_WINNOWMAP(aln_in.reads, aln_in.reference)
         aligned_ch = WINNOWMAP_WINNOWMAP.out.bam
     }
