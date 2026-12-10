@@ -10,6 +10,7 @@ include { MERYL_COUNT } from './modules/meryl/count/main.nf'
 include { MERYL_PRINT_GREATER_THAN_DISTINCT } from './modules/meryl/print_greater_than_distinct/main.nf'
 include { WINNOWMAP_WINNOWMAP } from './modules/winnowmap/winnowmap/main.nf'
 include { MINIMAP2_ALIGN } from './modules/minimap2/align/main.nf'
+include { GUNZIP_REFERENCE } from './modules/local/gunzip_reference/main.nf'
 include { SAMTOOLS_FAIDX } from './modules/samtools/faidx/main.nf'
 include { SAMTOOLS_FASTQ } from './modules/samtools/fastq/main.nf'
 include { SAMTOOLS_FILTER } from './modules/samtools/filter/main.nf'
@@ -56,6 +57,32 @@ def sampleMeta(meta) {
     meta.subMap(['name', 'fasta', 'fai', 'platform', 'preset', 'n_parts']) + [id: meta.sample]
 }
 
+def compressedReferenceInputs(samples) {
+    def by_compression = samples.branch { meta ->
+        compressed: meta.fasta.name ==~ /(?i).*\.(gz|gzip|bgz|bgzf)/
+        plain:      true
+    }
+    def compressed = by_compression.compressed
+        .map { meta -> tuple(meta.fasta.toUriString(), meta) }
+    def references = compressed
+        .unique { uri, _meta -> uri }
+        .map { uri, meta -> tuple([id: meta.fasta.baseName, uri: uri], meta.fasta) }
+
+    [references: references, compressed: compressed, plain: by_compression.plain]
+}
+
+def samplesWithUncompressedReferences(reference_inputs, decompressed_references) {
+    def fasta_by_reference = decompressed_references
+        .map { meta, fasta -> tuple(meta.uri, fasta) }
+
+    reference_inputs.compressed
+        .combine(fasta_by_reference, by: 0)
+        .map { _uri, meta, fasta ->
+            // Index the staged FASTA using its own byte offsets.
+            meta + [fasta: fasta, fai: file("${fasta.toUriString()}.fai")]
+        }
+        .mix(reference_inputs.plain)
+}
 
 def faidxInputs(samples) {
     def samples_by_index = samples.branch { meta ->
@@ -175,7 +202,11 @@ workflow {
             infos[0] + [id: id, ont_r: sorted, n_parts: sorted.size()]
         }
 
-    index_in = faidxInputs(sample_ch)
+    reference_in = compressedReferenceInputs(sample_ch)
+    GUNZIP_REFERENCE(reference_in.references)
+    prepared_samples = samplesWithUncompressedReferences(reference_in, GUNZIP_REFERENCE.out.fasta)
+
+    index_in = faidxInputs(prepared_samples)
     SAMTOOLS_FAIDX(index_in.references)
     reads_ch = readsWithIndexes(index_in, SAMTOOLS_FAIDX.out.fai)
 
@@ -221,7 +252,7 @@ workflow {
         aligned_ch = DORADO_ALIGNER.out.bam
     }
     else if (params.alignment.tool == 'winnowmap') {
-        references_ch = merylReferences(sample_ch, params.alignment)
+        references_ch = merylReferences(prepared_samples, params.alignment)
         MERYL_COUNT(references_ch)
         MERYL_PRINT_GREATER_THAN_DISTINCT(MERYL_COUNT.out.database)
 
@@ -334,16 +365,15 @@ workflow {
     motifs     = ch_motifs
 }
 
-// Published under params.outdir (-output-dir overrides). meta maps in a tuple
-// are ignored; every file in it is published.
+// Publish only the result files after each tuple's metadata map.
 output {
-    basecalled { path 'basecalled'          }
-    trimmed    { path 'trimmed'             }
-    aligned    { path 'aligned'             }
-    filtered   { path 'filtered'            }
-    flagstat   { path 'qc/flagstat'         }
-    consensus  { path 'consensus'           }
-    bigwig     { path 'bigwig'              }
-    bedmethyl  { path 'methylation'         }
-    motifs     { path 'methylation/motifs'  }
+    basecalled { path { record -> record.drop(1) >> 'basecalled/' } }
+    trimmed    { path { record -> record.drop(1) >> 'trimmed/' } }
+    aligned    { path { record -> record.drop(1) >> 'aligned/' } }
+    filtered   { path { record -> record.drop(1) >> 'filtered/' } }
+    flagstat   { path { record -> record.drop(1) >> 'qc/flagstat/' } }
+    consensus  { path { record -> record.drop(1) >> 'consensus/' } }
+    bigwig     { path { record -> record.drop(1) >> 'bigwig/' } }
+    bedmethyl  { path { record -> record.drop(1) >> 'methylation/' } }
+    motifs     { path { record -> record.drop(1) >> 'methylation/motifs/' } }
 }

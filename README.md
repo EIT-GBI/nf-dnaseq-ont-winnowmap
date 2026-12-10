@@ -297,7 +297,9 @@ reference_dir: "/mnt/gbi-shared/.../references/"
 and a samplesheet entry of `misc/simon_methylation/wt.fa`, the pipeline resolves
 `/mnt/gbi-shared/.../references/misc/simon_methylation/wt.fa`.
 
-The pipeline uses the index from the `fai` column when supplied and looks for `<fasta>.fai` otherwise. If that file is missing, it runs `samtools faidx` once per reference and reuses the generated index across samples and barcodes that need it. Generated indexes stay in Nextflow's `work/` directory and can be reused with `-resume` when the tasks are cached.
+For an uncompressed FASTA, the pipeline uses the index from the `fai` column when supplied and looks for `<fasta>.fai` otherwise. If that file is missing, it runs `samtools faidx` once per reference and reuses the generated index across samples and barcodes that need it.
+
+For a gzip- or BGZF-compressed FASTA (`.gz`, `.gzip`, `.bgz`, or `.bgzf`), the pipeline decompresses the reference once and builds a new index for the uncompressed copy. The copy and generated indexes stay in Nextflow's `work/` directory and can be reused with `-resume` when the tasks are cached.
 
 For Winnowmap, the pipeline creates the Meryl count database and repetitive k-mer list automatically. It deduplicates references by full path, so samples and barcodes sharing a reference reuse its list. References with the same filename in different directories are processed separately. The database and list stay in Nextflow's `work/` directory and can be reused with `-resume` when the tasks are cached.
 
