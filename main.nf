@@ -16,8 +16,12 @@ include { SAMTOOLS_FASTQ } from './modules/samtools/fastq/main.nf'
 include { SAMTOOLS_FILTER } from './modules/samtools/filter/main.nf'
 include { SAMTOOLS_MERGE } from './modules/local/samtools/merge/main.nf'
 include { SAMTOOLS_FLAGSTAT } from './modules/samtools/flagstat/main.nf'
+include { SAMTOOLS_MODIFICATION_CODES } from './modules/local/samtools/modification_codes/main.nf'
 include { NANOPLOT_NANOPLOT } from './modules/nanoplot/nanoplot/main.nf'
 include { MODKIT_PILEUP } from './modules/modkit/pileup/main.nf'
+include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_COMBINED } from './modules/modkit/pileup/main.nf'
+include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_STRANDED } from './modules/modkit/pileup/main.nf'
+include { MODKIT_PILEUP as MODKIT_PILEUP_6MA } from './modules/modkit/pileup/main.nf'
 include { MODKIT_BEDMETHYL_BIGWIG } from './modules/local/modkit/bedmethyl_bigwig/main.nf'
 include { MODKIT_MOTIF_SEARCH } from './modules/modkit/motif_search/main.nf'
 include { SAMTOOLS_CONSENSUS } from './modules/samtools/consensus/main.nf'
@@ -51,6 +55,45 @@ def resolvePath(value, base, what, boolean checkIfExists = true) {
 
 def faidxFor(meta) {
     tuple(meta.fasta, meta.fai)
+}
+
+def methylationResultPath(result) {
+    def folder = result.parent
+    def subdir = folder.name == 'tracks' ? '' : "${folder.name}/"
+    if (folder.name == 'strand_specific') {
+        subdir = "${folder.parent.name}/${subdir}"
+    }
+    "methylation/${subdir}${result.name}"
+}
+
+def modkitPileupInputs(samples) {
+    samples.multiMap { meta, bam, bai, fasta, fai, codes ->
+        bam:   tuple(meta, bam, bai)
+        fasta: tuple(fasta, fai)
+    }
+}
+
+def cpgPileupSamples(samples, requested) {
+    samples.map { meta, bam, bai, fasta, fai, codes ->
+        def detected = codes.text.readLines()
+        def cpg_codes = requested.findAll { it in ['5mC', '5hmC'] && it in detected }
+        cpg_codes ? tuple(meta + [cpg_codes: cpg_codes], bam, bai, fasta, fai, codes) : null
+    }
+}
+
+def methylationConversionInputs(samples, combined, stranded, adenine) {
+    samples.map { meta, bam, bai, fasta, fai, codes -> tuple(meta.id, [meta: meta, codes: codes, fai: fai]) }
+        .mix(
+            combined.map { meta, bed -> tuple(meta.id, [combined: bed]) },
+            stranded.map { meta, bed -> tuple(meta.id, [stranded: bed]) },
+            adenine.map { meta, bed -> tuple(meta.id, [adenine: bed]) }
+        )
+        .groupTuple()
+        .map { id, records ->
+            // A skipped pileup has no file to stage for that context.
+            def sample = records.collectEntries { it }
+            tuple(sample.meta, sample.codes, sample.combined ?: [], sample.stranded ?: [], sample.adenine ?: [], sample.fai)
+        }
 }
 
 // Sample-level meta: drops the per-barcode fields.
@@ -338,15 +381,42 @@ workflow {
 
     // Pileup uses MM/ML tags from the input BAM or a modified-base calling run.
     if (params.methylation?.enabled) {
-        pileup_in = bam_ch.multiMap { meta, bam, bai ->
-            bam:   tuple(meta, bam, bai)
-            fasta: faidxFor(meta)
+        def requested = params.methylation.modifications?.tokenize()?.unique()
+        if (!requested || requested.any { !(it in ['5mC', '5hmC', '6mA']) }) {
+            error "methylation.modifications must be a space-separated selection of 5mC, 5hmC and 6mA."
         }
+
+        SAMTOOLS_MODIFICATION_CODES(bam_ch.map { meta, bam, bai -> tuple(meta, bam) })
+        codes_by_sample = SAMTOOLS_MODIFICATION_CODES.out.codes.map { meta, codes -> tuple(meta.id, codes) }
+        track_inputs = bam_ch.map { meta, bam, bai -> tuple(meta.id, meta, bam, bai) }
+            .join(codes_by_sample)
+            .map { id, meta, bam, bai, codes -> tuple(meta, bam, bai, meta.fasta, meta.fai, codes) }
+        cpg_inputs = modkitPileupInputs(cpgPileupSamples(track_inputs, requested))
+        MODKIT_PILEUP_CPG_COMBINED(cpg_inputs.bam, cpg_inputs.fasta)
+        MODKIT_PILEUP_CPG_STRANDED(cpg_inputs.bam, cpg_inputs.fasta)
+
+        adenine_inputs = modkitPileupInputs(
+            track_inputs.filter { meta, bam, bai, fasta, fai, codes ->
+                '6mA' in requested && codes.text.readLines().contains('6mA')
+            }
+        )
+        MODKIT_PILEUP_6MA(adenine_inputs.bam, adenine_inputs.fasta)
+
+        conversion_inputs = methylationConversionInputs(
+            track_inputs,
+            MODKIT_PILEUP_CPG_COMBINED.out.bedmethyl,
+            MODKIT_PILEUP_CPG_STRANDED.out.bedmethyl,
+            MODKIT_PILEUP_6MA.out.bedmethyl
+        )
+        MODKIT_BEDMETHYL_BIGWIG(conversion_inputs, requested)
+        ch_methylation_bigwig = MODKIT_BEDMETHYL_BIGWIG.out.tracks.flatMap { meta, files -> files }
+
+        // Keep the unrestricted bedMethyl for existing analyses and motif search.
+        pileup_in = modkitPileupInputs(
+            track_inputs.filter { meta, bam, bai, fasta, fai, codes -> codes.text.readLines().contains('any') }
+        )
         MODKIT_PILEUP(pileup_in.bam, pileup_in.fasta)
         ch_bedmethyl = MODKIT_PILEUP.out.bedmethyl
-        MODKIT_BEDMETHYL_BIGWIG(ch_bedmethyl.map { meta, bed -> tuple(meta, bed, meta.fai) })
-        ch_methylation_bigwig = MODKIT_BEDMETHYL_BIGWIG.out.bigwig
-
         if (params.methylation?.motif_search) {
             motif_in = MODKIT_PILEUP.out.bedmethyl.multiMap { meta, bed ->
                 bed:   tuple(meta, bed)
@@ -380,6 +450,6 @@ output {
     consensus  { path { record -> record.drop(1) >> 'consensus/' } }
     bigwig     { path { record -> record.drop(1) >> 'bigwig/' } }
     bedmethyl  { path { record -> record.drop(1) >> 'methylation/' } }
-    methylation_bigwig { path { record -> record[1] >> 'methylation/bigwig/' } }
+    methylation_bigwig { path { result -> result >> methylationResultPath(result) } }
     motifs     { path { record -> record.drop(1) >> 'methylation/motifs/' } }
 }

@@ -68,12 +68,20 @@
                 "MODKIT_MOTIF_SEARCH (SAMPLE2)",
                 "MODKIT_PILEUP (SAMPLE1)",
                 "MODKIT_PILEUP (SAMPLE2)",
+                "MODKIT_PILEUP_6MA (SAMPLE1)",
+                "MODKIT_PILEUP_6MA (SAMPLE2)",
+                "MODKIT_PILEUP_CPG_COMBINED (SAMPLE1)",
+                "MODKIT_PILEUP_CPG_COMBINED (SAMPLE2)",
+                "MODKIT_PILEUP_CPG_STRANDED (SAMPLE1)",
+                "MODKIT_PILEUP_CPG_STRANDED (SAMPLE2)",
                 "SAMTOOLS_CONSENSUS (SAMPLE1)",
                 "SAMTOOLS_CONSENSUS (SAMPLE2)",
                 "SAMTOOLS_FILTER (SAMPLE1)",
                 "SAMTOOLS_FILTER (SAMPLE2)",
                 "SAMTOOLS_FLAGSTAT (SAMPLE1)",
-                "SAMTOOLS_FLAGSTAT (SAMPLE2)"
+                "SAMTOOLS_FLAGSTAT (SAMPLE2)",
+                "SAMTOOLS_MODIFICATION_CODES (SAMPLE1)",
+                "SAMTOOLS_MODIFICATION_CODES (SAMPLE2)"
             ]
         ],
         "timestamp": "2026-11-24T14:59:31.040312",

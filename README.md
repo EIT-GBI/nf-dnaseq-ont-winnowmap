@@ -52,8 +52,9 @@ flowchart TD
     M --> N2[BEDTOOLS_BIGWIG<br/><i>coverage track for IGV/UCSC</i>]
     M --> CO[SAMTOOLS_CONSENSUS<br/><i>when consensus.enabled</i>]
     M --> P{methylation.enabled}
-    P -->|true| Q[MODKIT_PILEUP<br/><i>bedMethyl: per-site % modified</i>]
-    Q --> BW[MODKIT_BEDMETHYL_BIGWIG<br/><i>methylation tracks for IGV/UCSC</i>]
+    P -->|true| Q[MODKIT_PILEUP<br/><i>unrestricted bedMethyl</i>]
+    P -->|true| T[MODKIT_PILEUP aliases<br/><i>CpG and genome-wide 6mA</i>]
+    T --> BW[MODKIT_BEDMETHYL_BIGWIG<br/><i>methylation tracks for IGV/UCSC</i>]
     Q --> R{methylation.motif_search}
     R -->|true| S[MODKIT_MOTIF_SEARCH<br/><i>de novo motif discovery</i>]
 ```
@@ -328,7 +329,8 @@ These live in `params.cluster.yaml`:
 | `filter.min_read_length` | Minimum read length (bp) |
 | `filter.min_read_quality` | Minimum mean base quality |
 | `methylation.enabled` | Produce per-site bedMethyl and methylation bigWig tracks |
-| `methylation.motif_search` | Additionally run `modkit motif search` for de novo motifs |
+| `methylation.modifications` | Space-separated track selection from `5mC 5hmC 6mA` (default: all three) |
+| `methylation.motif_search` | Additionally run `modkit motif search` on the unrestricted pileup |
 | `bigwig.enabled` | Build a per-sample `.bw` coverage track after the merge (**default `true`**) |
 | `ucsc_dir` | Only for a **container-less local** run: directory holding `bedGraphToBigWig`. The bedtools image already bakes it in, so leave it `null` otherwise |
 
@@ -387,18 +389,32 @@ A single read is one noisy observation. `MODKIT_PILEUP` stacks every read coveri
 | 10 | valid coverage |
 | 11 | percent modified |
 
-The pipeline also publishes methylation bigWigs in `methylation/bigwig/`. Each track contains the percent modified (0–100) for one modification code and strand, for example `SAMPLE.m.plus.bw` for forward-strand 5mC. For pileups grouped by motif, the track name includes the motif and offset. Only sites with valid coverage appear in a track. The full bedMethyl table remains available for motif discovery and count-based analysis.
+### Methylation bigWigs
 
-Check the threshold modkit chose for itself:
+Set `methylation.modifications` to the marks you want to view, for example `'5mC 5hmC'` for a CpG run. This only changes methylation analysis, so an existing run can reuse its basecalling and alignment tasks with `-resume`. Use a new `-output-dir` in the same launch directory when changing the selection to keep earlier and current tracks separate. The unrestricted `methylation/<sample>.bedmethyl.bed` remains available for other marks and motif discovery.
+
+| Folder under `methylation/` | Main track | Strand-specific tracks |
+|---|---|---|
+| `CpG_5mC/` | `<sample>.CpG_5mC.combined.bw` | `strand_specific/<sample>.CpG_5mC.{plus,minus}.bw` |
+| `CpG_5hmC/` | `<sample>.CpG_5hmC.combined.bw` | `strand_specific/<sample>.CpG_5hmC.{plus,minus}.bw` |
+| `6mA/` | `<sample>.6mA.signed_nonoverlap.bw` | `strand_specific/<sample>.6mA.{plus,minus}.bw` |
+
+The CpG main tracks use Modkit 0.6.4's `--cpg --combine-strands`. Modkit sums valid read counts for the CpG dyad before calculating percent modified (0–100). 5mC and 5hmC have separate bigWigs and corresponding `*.combined.bedmethyl.bed` files. A second CpG-restricted pileup supplies the strand-specific tracks at their original positions. The combined CpG, stranded CpG, and 6mA runs each call the shared `MODKIT_PILEUP` process with their own options.
+
+The 6mA pileup selects adenine modifications genome-wide and retains the original strand calls in `<sample>.6mA.genome_wide.bedmethyl.bed`. The main viewing track shows plus-strand percentages above zero and minus-strand percentages below zero. A single bigWig can store only one value per coordinate. Modkit 0.6.4's built-in conversion normally keeps the strand with higher valid coverage at an overlap, or the first record on a tie. The pipeline omits these sites from the main track and retains both values in the strand-specific tracks, where percentages are unsigned.
+
+Each sample has a `<sample>.methylation_status.tsv` report with site counts and the number of 6mA overlaps omitted from the main track. The pipeline checks the aligned reads for the requested Dorado SAM modification codes (`m`, `h`, and `a`). Missing tags or a lack of valid coverage are reported explicitly. A track is written only when it has valid sites.
+
+Check the confidence threshold in the relevant pileup task's work directory:
 
 ```bash
-grep -i threshold $outdir/methylation/SAMPLE.modkit_pileup.log
+grep -i threshold /path/to/pileup-task/SAMPLE.modkit_pileup.log
 ```
 
 It is set at the 10th percentile of per-call *confidence*, so a value near 0.8 means 90% of calls are more than 80% confident. Pin it explicitly if the automatic choice looks wrong:
 
 ```groovy
-withName: 'MODKIT_PILEUP' { ext.args = '--filter-threshold 0.8' }
+withName: 'MODKIT_PILEUP(_.*)?' { ext.pileup_args = '--filter-threshold 0.8' }
 ```
 
 Then plot the distribution of per-site percentages. A working experiment is **bimodal** — a large mass near 0% and a distinct mass near 100%:
@@ -488,9 +504,12 @@ outdir/
 │                         #   plus the merged <sample>.bam for multi-row samples
 ├── consensus/            # consensus FASTA when consensus.enabled
 ├── bigwig/               # per-sample coverage track (.bw) for IGV / UCSC
-├── methylation/          # bedMethyl (per-site % modified) + pileup logs
-│   ├── bigwig/           # percent modified by sample, modification and strand
-│   └── motifs/           # de novo motif TSVs + search logs
+├── methylation/          # unrestricted bedMethyl (per-site % modified)
+│   ├── CpG_5mC/          # combined-strand bedMethyl and BigWig, plus strand_specific/
+│   ├── CpG_5hmC/         # combined-strand bedMethyl and BigWig, plus strand_specific/
+│   ├── 6mA/             # genome-wide bedMethyl and signed BigWig, plus strand_specific/
+│   ├── *.methylation_status.tsv
+│   └── motifs/           # de novo motif TSVs
 └── qc/
     └── flagstat/         # samtools flagstat metrics
 ```
