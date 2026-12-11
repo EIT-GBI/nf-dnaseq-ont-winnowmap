@@ -37,7 +37,7 @@ filter:
 
 # Per-site methylation with modkit uses MM/ML tags from the input BAM or
 # from Dorado re-basecalling with modification models enabled.
-#   enabled      : run `modkit pileup` -> bedMethyl (one row per position/strand)
+#   enabled      : run Modkit to produce bedMethyl and methylation bigWig tracks
 #   motif_search : additionally run `modkit motif search` for de novo motifs
 # Tune the per-call confidence cutoff via ext.args, e.g.
 #   withName: 'MODKIT_PILEUP' { ext.args = '--filter-threshold 0.8' }

@@ -62,6 +62,8 @@
                 "DORADO_ALIGNER (SAMPLE2)",
                 "DORADO_TRIM (SAMPLE1)",
                 "DORADO_TRIM (SAMPLE2)",
+                "MODKIT_BEDMETHYL_BIGWIG (SAMPLE1)",
+                "MODKIT_BEDMETHYL_BIGWIG (SAMPLE2)",
                 "MODKIT_MOTIF_SEARCH (SAMPLE1)",
                 "MODKIT_MOTIF_SEARCH (SAMPLE2)",
                 "MODKIT_PILEUP (SAMPLE1)",

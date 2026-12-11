@@ -18,6 +18,7 @@ include { SAMTOOLS_MERGE } from './modules/local/samtools/merge/main.nf'
 include { SAMTOOLS_FLAGSTAT } from './modules/samtools/flagstat/main.nf'
 include { NANOPLOT_NANOPLOT } from './modules/nanoplot/nanoplot/main.nf'
 include { MODKIT_PILEUP } from './modules/modkit/pileup/main.nf'
+include { MODKIT_BEDMETHYL_BIGWIG } from './modules/local/modkit/bedmethyl_bigwig/main.nf'
 include { MODKIT_MOTIF_SEARCH } from './modules/modkit/motif_search/main.nf'
 include { SAMTOOLS_CONSENSUS } from './modules/samtools/consensus/main.nf'
 include { BEDTOOLS_BIGWIG } from './modules/bedtools/bigwig/main.nf'
@@ -217,6 +218,7 @@ workflow {
     ch_consensus  = channel.empty()
     ch_bigwig     = channel.empty()
     ch_bedmethyl  = channel.empty()
+    ch_methylation_bigwig = channel.empty()
     ch_motifs     = channel.empty()
 
     if (params.basecalling.redo) {
@@ -342,6 +344,8 @@ workflow {
         }
         MODKIT_PILEUP(pileup_in.bam, pileup_in.fasta)
         ch_bedmethyl = MODKIT_PILEUP.out.bedmethyl
+        MODKIT_BEDMETHYL_BIGWIG(ch_bedmethyl.map { meta, bed -> tuple(meta, bed, meta.fai) })
+        ch_methylation_bigwig = MODKIT_BEDMETHYL_BIGWIG.out.bigwig
 
         if (params.methylation?.motif_search) {
             motif_in = MODKIT_PILEUP.out.bedmethyl.multiMap { meta, bed ->
@@ -362,6 +366,7 @@ workflow {
     consensus  = ch_consensus
     bigwig     = ch_bigwig
     bedmethyl  = ch_bedmethyl
+    methylation_bigwig = ch_methylation_bigwig
     motifs     = ch_motifs
 }
 
@@ -375,5 +380,6 @@ output {
     consensus  { path { record -> record.drop(1) >> 'consensus/' } }
     bigwig     { path { record -> record.drop(1) >> 'bigwig/' } }
     bedmethyl  { path { record -> record.drop(1) >> 'methylation/' } }
+    methylation_bigwig { path { record -> record[1] >> 'methylation/bigwig/' } }
     motifs     { path { record -> record.drop(1) >> 'methylation/motifs/' } }
 }

@@ -38,10 +38,16 @@ nextflow_pipeline {
         then {
             assert workflow.success
 
-            // bam/bai excluded: the @PG header carries the command line, so
-            // md5 moves with cpus/ext.args. logs carry wall-clock times.
+            // BAM headers and logs vary by run. Methylation track values are
+            // checked separately by the converter regression test.
+            def tracks = path("${launchDir}/results-test/methylation/bigwig").list()
+            assert ['SAMPLE1.', 'SAMPLE2.'].every { prefix ->
+                tracks.any { it.fileName.toString().startsWith(prefix) && it.fileName.toString().endsWith('.bw') }
+            }
             assert snapshot(
-                getAllFilesFromDir("${launchDir}/results-test", ignore: ['**/*.bam', '**/*.bai', '**/*.log'])
+                getAllFilesFromDir("${launchDir}/results-test", ignore: [
+                    '**/*.bam', '**/*.bai', '**/*.log', 'methylation/bigwig/*.bw'
+                ])
             ).match()
         }
     }

@@ -53,6 +53,7 @@ flowchart TD
     M --> CO[SAMTOOLS_CONSENSUS<br/><i>when consensus.enabled</i>]
     M --> P{methylation.enabled}
     P -->|true| Q[MODKIT_PILEUP<br/><i>bedMethyl: per-site % modified</i>]
+    Q --> BW[MODKIT_BEDMETHYL_BIGWIG<br/><i>methylation tracks for IGV/UCSC</i>]
     Q --> R{methylation.motif_search}
     R -->|true| S[MODKIT_MOTIF_SEARCH<br/><i>de novo motif discovery</i>]
 ```
@@ -71,7 +72,7 @@ flowchart TD
 | QC | `samtools flagstat` | CPU | always |
 | Consensus | `samtools consensus` | CPU | yes — `consensus.enabled` |
 | Coverage track | `bedtools genomecov` + `bedGraphToBigWig` | CPU | yes — `bigwig.enabled` (on by default) |
-| Per-site methylation | `modkit pileup` | CPU | yes — `methylation.enabled` |
+| Per-site methylation | `modkit pileup` and `modkit bedmethyl tobigwig` | CPU | yes — `methylation.enabled` |
 | Motif discovery | `modkit motif search` | CPU | yes — `methylation.motif_search` |
 
 > **Note:** re-basecalling is by far the most expensive step — expect **6–20 hours per barcode** on one GPU with a `sup` model plus a modification model. If your reads are already basecalled with the mods you want, set `basecalling.redo: false` and start from the BAM.
@@ -326,7 +327,7 @@ These live in `params.cluster.yaml`:
 | `filter.enabled` | Apply the read-level filter after alignment |
 | `filter.min_read_length` | Minimum read length (bp) |
 | `filter.min_read_quality` | Minimum mean base quality |
-| `methylation.enabled` | Run `modkit pileup` to produce per-site bedMethyl |
+| `methylation.enabled` | Produce per-site bedMethyl and methylation bigWig tracks |
 | `methylation.motif_search` | Additionally run `modkit motif search` for de novo motifs |
 | `bigwig.enabled` | Build a per-sample `.bw` coverage track after the merge (**default `true`**) |
 | `ucsc_dir` | Only for a **container-less local** run: directory holding `bedGraphToBigWig`. The bedtools image already bakes it in, so leave it `null` otherwise |
@@ -385,6 +386,8 @@ A single read is one noisy observation. `MODKIT_PILEUP` stacks every read coveri
 | 6 | strand — **keep strands separate for 6mA**; it is not symmetric like CpG |
 | 10 | valid coverage |
 | 11 | percent modified |
+
+The pipeline also publishes methylation bigWigs in `methylation/bigwig/`. Each track contains the percent modified (0–100) for one modification code and strand, for example `SAMPLE.m.plus.bw` for forward-strand 5mC. For pileups grouped by motif, the track name includes the motif and offset. Only sites with valid coverage appear in a track. The full bedMethyl table remains available for motif discovery and count-based analysis.
 
 Check the threshold modkit chose for itself:
 
@@ -486,6 +489,7 @@ outdir/
 ├── consensus/            # consensus FASTA when consensus.enabled
 ├── bigwig/               # per-sample coverage track (.bw) for IGV / UCSC
 ├── methylation/          # bedMethyl (per-site % modified) + pileup logs
+│   ├── bigwig/           # percent modified by sample, modification and strand
 │   └── motifs/           # de novo motif TSVs + search logs
 └── qc/
     └── flagstat/         # samtools flagstat metrics
