@@ -54,7 +54,8 @@ flowchart TD
     M --> P{methylation.enabled}
     P -->|true| Q[MODKIT_PILEUP<br/><i>unrestricted bedMethyl</i>]
     P -->|true| T[MODKIT_PILEUP aliases<br/><i>CpG and genome-wide 6mA</i>]
-    T --> BW[MODKIT_BEDMETHYL_BIGWIG<br/><i>methylation tracks for IGV/UCSC</i>]
+    T --> PT[MODKIT_PREPARE_METHYLATION_TRACKS]
+    PT --> BW[MODKIT_BEDMETHYL_BIGWIG<br/><i>methylation tracks for IGV/UCSC</i>]
     Q --> R{methylation.motif_search}
     R -->|true| S[MODKIT_MOTIF_SEARCH<br/><i>de novo motif discovery</i>]
 ```
@@ -392,6 +393,8 @@ A single read is one noisy observation. `MODKIT_PILEUP` stacks every read coveri
 ### Methylation bigWigs
 
 Set `methylation.modifications` to the marks you want to view, for example `'5mC 5hmC'` for a CpG run. This only changes methylation analysis, so an existing run can reuse its basecalling and alignment tasks with `-resume`. Use a new `-output-dir` in the same launch directory when changing the selection to keep earlier and current tracks separate. The unrestricted `methylation/<sample>.bedmethyl.bed` remains available for other marks and motif discovery.
+
+Winnowmap prepares the strand and modification records for each track. The shared Modkit `MODKIT_BEDMETHYL_BIGWIG` process then converts each prepared bedMethyl file to one BigWig.
 
 | Folder under `methylation/` | Main track | Strand-specific tracks |
 |---|---|---|

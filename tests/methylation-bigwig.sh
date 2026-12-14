@@ -43,10 +43,13 @@ include { SAMTOOLS_MODIFICATION_CODES } from '$project_dir/modules/local/samtool
 include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_COMBINED } from '$project_dir/modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_STRANDED } from '$project_dir/modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_6MA } from '$project_dir/modules/modkit/pileup/main.nf'
-include { MODKIT_BEDMETHYL_BIGWIG } from '$project_dir/modules/local/modkit/bedmethyl_bigwig/main.nf'
+include { MODKIT_PREPARE_METHYLATION_TRACKS } from '$project_dir/modules/local/modkit/prepare_methylation_tracks/main.nf'
+include { MODKIT_BEDMETHYL_BIGWIG } from '$project_dir/modules/modkit/bedmethyl_bigwig/main.nf'
 include { modkitPileupInputs; cpgPileupSamples; methylationConversionInputs } from '$project_dir/main.nf'
+include { methylationBigwigInputs; methylationTrackResults } from '$project_dir/main.nf'
 
 workflow {
+    main:
     requested = ['5mC', '5hmC', '6mA']
     reference = file('reference.fa')
     reference_index = file('reference.fa.fai')
@@ -82,14 +85,27 @@ workflow {
         MODKIT_PILEUP_CPG_STRANDED.out.bedmethyl,
         MODKIT_PILEUP_6MA.out.bedmethyl
     ).mix(overlap_cases)
-    MODKIT_BEDMETHYL_BIGWIG(methylation, requested)
+    MODKIT_PREPARE_METHYLATION_TRACKS(methylation, requested)
+    MODKIT_BEDMETHYL_BIGWIG(methylationBigwigInputs(MODKIT_PREPARE_METHYLATION_TRACKS.out.track_inputs))
+
+    publish:
+    methylation_tracks = methylationTrackResults(
+        MODKIT_BEDMETHYL_BIGWIG.out.bigwig,
+        MODKIT_PREPARE_METHYLATION_TRACKS.out.reports
+    )
+}
+
+output {
+    methylation_tracks { path { record -> record[0] >> record[1] } }
 }
 EOF_NF
 
 NXF_OFFLINE=true nextflow -C "$project_dir/nextflow.config" run . -ansi-log false
 
 result_file() {
-    find work -type f -path "*/tracks/$1"
+    if [[ -f "results/methylation/$1" ]]; then
+        printf '%s\n' "results/methylation/$1"
+    fi
 }
 check_track() {
     bigWigToBedGraph "$(result_file "$1.bw")" stdout | diff -u <(printf '%b\n' "$2") -
@@ -112,7 +128,7 @@ test -s "$(result_file 6mA/dyad.6mA.genome_wide.bedmethyl.bed)"
 check_status no_h '5hmC\tmissing_modification_tags\t0\t0\t0\t0'
 check_status untagged '5mC\tmissing_modification_tags\t0\t0\t0\t0'
 check_status no_cpg '5mC\tno_valid_coverage\t0\t0\t0\t0'
-test -z "$(find work -name 'no_h.CpG_5hmC*.bw' -o -name 'untagged.*.bw')"
+test -z "$(find results -name 'no_h.CpG_5hmC*.bw' -o -name 'untagged.*.bw')"
 check_track 6mA/overlap.6mA.signed_nonoverlap 'chr1\t1\t2\t50\nchr1\t8\t9\t-75'
 check_track 6mA/strand_specific/overlap.6mA.plus 'chr1\t1\t2\t50\nchr1\t4\t5\t25'
 check_track 6mA/strand_specific/overlap.6mA.minus 'chr1\t4\t5\t75\nchr1\t8\t9\t75'
@@ -120,4 +136,4 @@ check_status overlap '6mA\tok\t2\t2\t2\t1'
 check_status all_overlap '6mA\tall_sites_overlap\t0\t1\t1\t1'
 check_status no_coverage '6mA\tno_valid_coverage\t0\t0\t0\t0'
 test -z "$(result_file 6mA/all_overlap.6mA.signed_nonoverlap.bw)"
-test -z "$(find work -name 'no_coverage.*.bw')"
+test -z "$(find results -name 'no_coverage.*.bw')"
