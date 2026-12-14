@@ -22,7 +22,8 @@ include { MODKIT_PILEUP } from './modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_COMBINED } from './modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_STRANDED } from './modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_6MA } from './modules/modkit/pileup/main.nf'
-include { MODKIT_BEDMETHYL_BIGWIG } from './modules/local/modkit/bedmethyl_bigwig/main.nf'
+include { MODKIT_PREPARE_METHYLATION_TRACKS } from './modules/local/modkit/prepare_methylation_tracks/main.nf'
+include { MODKIT_BEDMETHYL_BIGWIG } from './modules/modkit/bedmethyl_bigwig/main.nf'
 include { MODKIT_MOTIF_SEARCH } from './modules/modkit/motif_search/main.nf'
 include { SAMTOOLS_CONSENSUS } from './modules/samtools/consensus/main.nf'
 include { BEDTOOLS_BIGWIG } from './modules/bedtools/bigwig/main.nf'
@@ -57,15 +58,6 @@ def faidxFor(meta) {
     tuple(meta.fasta, meta.fai)
 }
 
-def methylationResultPath(result) {
-    def folder = result.parent
-    def subdir = folder.name == 'tracks' ? '' : "${folder.name}/"
-    if (folder.name == 'strand_specific') {
-        subdir = "${folder.parent.name}/${subdir}"
-    }
-    "methylation/${subdir}${result.name}"
-}
-
 def modkitPileupInputs(samples) {
     samples.multiMap { meta, bam, bai, fasta, fai, codes ->
         bam:   tuple(meta, bam, bai)
@@ -94,6 +86,38 @@ def methylationConversionInputs(samples, combined, stranded, adenine) {
             def sample = records.collectEntries { it }
             tuple(sample.meta, sample.codes, sample.combined ?: [], sample.stranded ?: [], sample.adenine ?: [], sample.fai)
         }
+}
+
+def methylationResultPath(result, name) {
+    def folder = result.parent
+    def subdir = folder.name == 'tracks' ? '' : "${folder.name}/"
+    if (folder.name == 'strand_specific') {
+        subdir = "${folder.parent.name}/${subdir}"
+    }
+    "methylation/${subdir}${name}"
+}
+
+def methylationBigwigInputs(prepared_tracks) {
+    prepared_tracks.flatMap { fai, beds ->
+        beds.collect { bed ->
+            def folder = bed.parent.name == 'strand_specific' ? bed.parent.parent.name : bed.parent.name
+            def code = [CpG_5mC: 'm', CpG_5hmC: 'h', '6mA': 'a'][folder]
+            def meta = [
+                id: bed.baseName,
+                signed: code == 'a' && bed.baseName.endsWith('.signed_nonoverlap'),
+                destination: methylationResultPath(bed, "${bed.baseName}.bw"),
+            ]
+            tuple(meta, bed, fai, code)
+        }
+    }
+}
+
+def methylationTrackResults(bigwigs, reports) {
+    bigwigs
+        .map { meta, bigwig -> tuple(bigwig, meta.destination) }
+        .mix(reports.flatMap { files ->
+            files.collect { result -> tuple(result, methylationResultPath(result, result.name)) }
+        })
 }
 
 // Sample-level meta: drops the per-barcode fields.
@@ -408,8 +432,12 @@ workflow {
             MODKIT_PILEUP_CPG_STRANDED.out.bedmethyl,
             MODKIT_PILEUP_6MA.out.bedmethyl
         )
-        MODKIT_BEDMETHYL_BIGWIG(conversion_inputs, requested)
-        ch_methylation_bigwig = MODKIT_BEDMETHYL_BIGWIG.out.tracks.flatMap { meta, files -> files }
+        MODKIT_PREPARE_METHYLATION_TRACKS(conversion_inputs, requested)
+        MODKIT_BEDMETHYL_BIGWIG(methylationBigwigInputs(MODKIT_PREPARE_METHYLATION_TRACKS.out.track_inputs))
+        ch_methylation_bigwig = methylationTrackResults(
+            MODKIT_BEDMETHYL_BIGWIG.out.bigwig,
+            MODKIT_PREPARE_METHYLATION_TRACKS.out.reports
+        )
 
         // Keep the unrestricted bedMethyl for existing analyses and motif search.
         pileup_in = modkitPileupInputs(
@@ -450,6 +478,6 @@ output {
     consensus  { path { record -> record.drop(1) >> 'consensus/' } }
     bigwig     { path { record -> record.drop(1) >> 'bigwig/' } }
     bedmethyl  { path { record -> record.drop(1) >> 'methylation/' } }
-    methylation_bigwig { path { result -> result >> methylationResultPath(result) } }
+    methylation_bigwig { path { record -> record[0] >> record[1] } }
     motifs     { path { record -> record.drop(1) >> 'methylation/motifs/' } }
 }
