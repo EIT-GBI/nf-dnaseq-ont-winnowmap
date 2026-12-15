@@ -134,6 +134,8 @@ basecalling:
   modified_bases: '$model_codes'
 bigwig:
   enabled: false
+methylation:
+  enabled: false
 EOF
     if ! nextflow -C "$project_dir/nextflow.config,$test_dir/cluster-local.config" \
         run "$project_dir/main.nf" -profile cluster -params-file params.yaml \

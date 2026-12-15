@@ -329,9 +329,9 @@ These live in `params.cluster.yaml`:
 | `filter.enabled` | Apply the read-level filter after alignment |
 | `filter.min_read_length` | Minimum read length (bp) |
 | `filter.min_read_quality` | Minimum mean base quality |
-| `methylation.enabled` | Produce per-site bedMethyl and methylation bigWig tracks |
+| `methylation.enabled` | Produce per-site bedMethyl and methylation bigWig tracks when modification tags are available (default: `true`) |
 | `methylation.modifications` | Space-separated track selection from `5mC 5hmC 6mA` (default: all three) |
-| `methylation.motif_search` | Additionally run `modkit motif search` on the unrestricted pileup |
+| `methylation.motif_search` | Additionally run `modkit motif search` on the unrestricted pileup (default: `false`) |
 | `bigwig.enabled` | Build a per-sample `.bw` coverage track after the merge (**default `true`**) |
 | `ucsc_dir` | Only for a **container-less local** run: directory holding `bedGraphToBigWig`. The bedtools image already bakes it in, so leave it `null` otherwise |
 
