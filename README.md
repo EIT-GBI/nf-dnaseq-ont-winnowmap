@@ -332,6 +332,9 @@ These live in `params.cluster.yaml`:
 | `methylation.enabled` | Produce per-site bedMethyl and methylation bigWig tracks when modification tags are available (default: `true`) |
 | `methylation.modifications` | Space-separated track selection from `5mC 5hmC 6mA` (default: all three) |
 | `methylation.motif_search` | Additionally run `modkit motif search` on the unrestricted pileup (default: `false`) |
+| `dmr.enabled` | Run pairwise differential 6mA analysis (default: `false`) |
+| `dmr.comparisons` | CSV listing the comparisons to run, required when DMR is enabled |
+| `dmr.regions_bed` | Optional BED of regions to score, with per-site scoring when omitted |
 | `bigwig.enabled` | Build a per-sample `.bw` coverage track after the merge (**default `true`**) |
 | `ucsc_dir` | Only for a **container-less local** run: directory holding `bedGraphToBigWig`. The bedtools image already bakes it in, so leave it `null` otherwise |
 
@@ -428,6 +431,32 @@ awk '$4=="a" && $10>=20 {b=int($11/10); c[b]++} END {for(i=0;i<10;i++) printf "%
 ```
 
 A smear across the middle bins means the calls are not separating methylated from unmethylated, and motif discovery downstream will be noise.
+
+### Pairwise differential 6mA
+
+Set the following in your parameters file:
+
+```yaml
+dmr:
+  enabled: true
+  comparisons: comparisons.csv
+  regions_bed: null
+```
+
+Use one row per comparison:
+
+```csv
+comparison,sample_a,sample_b
+hCENP_vs_Igg_mouse,hCENP,Igg_mouse
+```
+
+Use the final samplesheet IDs, including for samples with several barcode rows. Each pair must have two distinct IDs that use the same reference FASTA path. The comparison name must be unique and start with a letter or number. The rest can contain letters, numbers, dots, underscores, or hyphens. Modkit receives `sample_a` as its first sample and `sample_b` as its second.
+
+Winnowmap uses the genome-wide 6mA pileup, compresses and indexes it once per selected sample, and calls `modkit dmr pair` with `--base A --single-code a`. A sample needs 6mA tags and 6mA records with valid coverage. DMR can run with standard methylation outputs disabled or with 6mA omitted from the BigWig selection.
+
+The default result is per-site. Set `dmr.regions_bed` to a tab-delimited BED with at least chromosome, start, and end columns to get region-level scores. BED and CSV paths are relative to the run directory. On the cluster, place the BED on a filesystem shared with the workers.
+
+Each comparison writes `methylation/dmr/<comparison>/<comparison>.dmr.bed`. To add comparisons to an existing run, use `-resume` from the same launch directory with the same inputs and work directory. Nextflow can reuse upstream results, including the dedicated 6mA pileups when they were already run.
 
 ### Motif discovery
 

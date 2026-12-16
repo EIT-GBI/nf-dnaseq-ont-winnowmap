@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Run with the local Winnowmap tools, including bgzip and tabix, on PATH.
+set -euo pipefail
+
+project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+test_dir="$(mktemp -d)"
+trap 'rm -rf "$test_dir"' EXIT
+cd "$test_dir"
+export NXF_OFFLINE=true
+
+python3 - <<'PY'
+import random
+from pathlib import Path
+
+rng = random.Random(17)
+seq = ''.join(rng.choices('ACGT', k=1500))
+Path('ref.fa').write_text(f'>chr1\n{seq}\n')
+Path('other.fa').write_text(f'>chr1\n{seq}\n')
+adenines = seq.count('A')
+for sample, modified in [('hCENP', 10), ('Igg_mouse', 2), ('unused', 6), ('untagged', None)]:
+    with Path(f'{sample}.sam').open('w') as output:
+        output.write('@HD\tVN:1.6\tSO:unknown\n')
+        for read in range(12):
+            fields = [f'{sample}_{read}', 4, '*', 0, 0, '*', '*', 0, 0, seq, 'I' * len(seq)]
+            if modified is not None:
+                fields.extend(['MM:Z:A+a?,' + ','.join(['0'] * adenines) + ';',
+                               'ML:B:C,' + ','.join(['255' if read < modified else '0'] * adenines)])
+            output.write('\t'.join(map(str, fields)) + '\n')
+PY
+
+for sample in hCENP Igg_mouse unused untagged; do
+    samtools view -bo "$sample.bam" "$sample.sam"
+done
+samtools faidx ref.fa
+cat > samples.csv <<'CSV'
+id,reads,reference
+hCENP,hCENP.bam,ref.fa
+Igg_mouse,Igg_mouse.bam,ref.fa
+unused,unused.bam,ref.fa
+untagged,untagged.bam,ref.fa
+CSV
+
+cat > comparisons.csv <<'CSV'
+comparison,sample_a,sample_b
+hCENP_vs_Igg_mouse,hCENP,Igg_mouse
+CSV
+cat > dmr.yaml <<'YAML'
+dmr:
+  enabled: true
+  comparisons: comparisons.csv
+YAML
+printf 'chr1\t0\t500\tregion_one\n' > "region set.bed"
+cp dmr.yaml regions.yaml
+printf '  regions_bed: "region set.bed"\n' >> regions.yaml
+
+run() {
+    local name="$1"
+    shift
+    nextflow run "$project_dir" --samplesheet samples.csv \
+        -output-dir "$name" -with-trace "$name.tsv" -ansi-log false "$@" > "$name.log" 2>&1
+}
+
+run baseline || { cat baseline.log; exit 1; }
+test ! -e baseline/methylation/dmr
+
+run dmr -params-file dmr.yaml -resume || { cat dmr.log; exit 1; }
+test "$(find dmr/methylation/dmr -name '*.dmr.bed' | wc -l)" -eq 1
+test -s dmr/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed
+test "$(rg -c 'SAMTOOLS_PREPARE_DMR_BEDMETHYL' dmr.tsv)" -eq 2
+awk -F '\t' '/WINNOWMAP_WINNOWMAP|MODKIT_PILEUP_6MA/ { if ($5 != "CACHED") exit 1; seen++ } END { if (seen != 7) exit 1 }' dmr.tsv
+dmr_task=$(find work -name hCENP_vs_Igg_mouse.dmr.bed -type f)
+rg -q -- '--base "A"' "${dmr_task%/*}/.command.sh"
+rg -q -- '--single-code a' "${dmr_task%/*}/.command.sh"
+if rg -q -- '--cpg|--regions-bed' "${dmr_task%/*}/.command.sh"; then exit 1; fi
+
+run regions -params-file regions.yaml -resume || { cat regions.log; exit 1; }
+region_result=regions/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed
+awk -F '\t' 'NR != 1 || $1 != "chr1" || $2 != 0 || $3 != 500 || $4 != "region_one" { exit 1 } END { if (NR != 1) exit 1 }' "$region_result"
+awk -F '\t' '/SAMTOOLS_PREPARE_DMR_BEDMETHYL/ { if ($5 != "CACHED") exit 1; seen++ } END { if (seen != 2) exit 1 }' regions.tsv
+
+# The shared module receives the regions path in task arguments. Its contents
+# must also invalidate the DMR task if the file changes at the same path.
+printf 'chr1\t500\t1000\tregion_two\n' > "region set.bed"
+run changed_regions -params-file regions.yaml -resume || { cat changed_regions.log; exit 1; }
+rg -q $'^chr1\t500\t1000\tregion_two\t' changed_regions/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed
+
+cat >> comparisons.csv <<'CSV'
+hCENP_vs_unused,hCENP,unused
+CSV
+cp dmr.yaml dmr_only.yaml
+printf 'methylation:\n  enabled: false\n' >> dmr_only.yaml
+run dmr_only -params-file dmr_only.yaml -resume || { cat dmr_only.log; exit 1; }
+test "$(find dmr_only/methylation/dmr -name '*.dmr.bed' | wc -l)" -eq 2
+test -s dmr_only/methylation/dmr/hCENP_vs_unused/hCENP_vs_unused.dmr.bed
+test ! -e dmr_only/methylation/6mA
+test "$(rg -c 'SAMTOOLS_PREPARE_DMR_BEDMETHYL' dmr_only.tsv)" -eq 3
+
+expect_failure() {
+    local name="$1" expected="$2"
+    shift 2
+    if run "$name" -params-file dmr.yaml -resume "$@"; then
+        cat "$name.log"
+        exit 1
+    fi
+    rg -Fq "$expected" "$name.log" || { cat "$name.log"; exit 1; }
+}
+
+printf 'comparison,sample_a,sample_b\nwrong,hCENP,unknown\n' > comparisons.csv
+expect_failure unknown 'unknown sample ID'
+printf 'comparison,sample_a,sample_b\nwrong,hCENP,untagged\n' > comparisons.csv
+expect_failure no_6ma "no usable genome-wide 6mA pileup for sample 'untagged'"
+sed 's/Igg_mouse.bam,ref.fa/Igg_mouse.bam,other.fa/' samples.csv > different.csv
+printf 'comparison,sample_a,sample_b\nwrong,hCENP,Igg_mouse\n' > comparisons.csv
+expect_failure different_reference 'requires the same reference FASTA' --samplesheet different.csv
+
+printf 'DMR pair tests passed\n'

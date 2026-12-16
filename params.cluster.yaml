@@ -49,6 +49,12 @@ methylation:
   modifications: '5mC 5hmC 6mA'
   motif_search: true
 
+# Optional pairwise 6mA analysis. See README for the comparisons CSV format.
+# Paths are relative to the directory where Nextflow is launched.
+dmr:
+  enabled: false
+  comparisons: null
+  regions_bed: null
 
 # Per-sample consensus genome FASTA, built from the pileup with
 # `samtools consensus` -- no variant calling involved.

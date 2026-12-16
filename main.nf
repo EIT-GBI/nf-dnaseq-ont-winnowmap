@@ -17,6 +17,7 @@ include { SAMTOOLS_FILTER } from './modules/samtools/filter/main.nf'
 include { SAMTOOLS_MERGE } from './modules/local/samtools/merge/main.nf'
 include { SAMTOOLS_FLAGSTAT } from './modules/samtools/flagstat/main.nf'
 include { SAMTOOLS_MODIFICATION_CODES } from './modules/local/samtools/modification_codes/main.nf'
+include { SAMTOOLS_PREPARE_DMR_BEDMETHYL } from './modules/local/samtools/prepare_dmr_bedmethyl/main.nf'
 include { NANOPLOT_NANOPLOT } from './modules/nanoplot/nanoplot/main.nf'
 include { MODKIT_PILEUP } from './modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_COMBINED } from './modules/modkit/pileup/main.nf'
@@ -25,6 +26,7 @@ include { MODKIT_PILEUP as MODKIT_PILEUP_6MA } from './modules/modkit/pileup/mai
 include { MODKIT_PREPARE_METHYLATION_TRACKS } from './modules/local/modkit/prepare_methylation_tracks/main.nf'
 include { MODKIT_BEDMETHYL_BIGWIG } from './modules/modkit/bedmethyl_bigwig/main.nf'
 include { MODKIT_MOTIF_SEARCH } from './modules/modkit/motif_search/main.nf'
+include { MODKIT_DMR_PAIR } from './modules/modkit/dmr_pair/main.nf'
 include { SAMTOOLS_CONSENSUS } from './modules/samtools/consensus/main.nf'
 include { BEDTOOLS_BIGWIG } from './modules/bedtools/bigwig/main.nf'
 
@@ -118,6 +120,89 @@ def methylationTrackResults(bigwigs, reports) {
         .mix(reports.flatMap { files ->
             files.collect { result -> tuple(result, methylationResultPath(result, result.name)) }
         })
+}
+
+def dmrComparisons(csv, samples) {
+    def rows = channel.fromPath(csv, checkIfExists: true, glob: false)
+        .splitCsv(header: true)
+        .filter { row -> row.values().any { it?.toString()?.trim() } }
+        .toList()
+        .map { [rows: it] }
+
+    rows.combine(samples.toList().map { [samples: it] }).map { table, input ->
+        if (!table.rows) {
+            error 'The DMR comparisons CSV must contain at least one comparison.'
+        }
+        def samples_by_id = input.samples.collectEntries { [(it.id): it] }
+        def comparisons = [] as Set
+        def sample_ids = [] as Set
+        def pairs = table.rows.collect { row ->
+            if (!row.keySet().containsAll(['comparison', 'sample_a', 'sample_b'])) {
+                error 'The DMR comparisons CSV requires comparison,sample_a,sample_b columns.'
+            }
+            def id = row.comparison?.trim()
+            def sample_a = row.sample_a?.trim()
+            def sample_b = row.sample_b?.trim()
+            if (!(id ==~ /[A-Za-z0-9][A-Za-z0-9._-]*/) || !comparisons.add(id)) {
+                error "Invalid or duplicate DMR comparison ID '${id}'. Use a unique name with letters, numbers, dots, underscores or hyphens."
+            }
+            [sample_a, sample_b].each { sample ->
+                if (!samples_by_id.containsKey(sample)) {
+                    error "DMR comparison '${id}' refers to unknown sample ID '${sample ?: ''}'."
+                }
+            }
+            if (sample_a == sample_b) {
+                error "DMR comparison '${id}' must specify two distinct sample IDs."
+            }
+            if (samples_by_id[sample_a].fasta != samples_by_id[sample_b].fasta) {
+                error "DMR comparison '${id}' requires the same reference FASTA for '${sample_a}' and '${sample_b}'."
+            }
+            sample_ids.addAll([sample_a, sample_b])
+            [id: id, sample_a: sample_a, sample_b: sample_b]
+        }
+        [pairs: pairs, sample_ids: sample_ids]
+    }
+}
+
+def selectDmrSamples(samples, comparisons) {
+    samples.map { [record: it] }
+        .combine(comparisons)
+        .filter { sample, selection -> selection.sample_ids.contains(sample.record[0].id) }
+        .map { sample, selection -> sample.record }
+}
+
+def dmrPairInputs(comparisons, indexed, regions) {
+    def bedmethyl_by_sample = indexed.toList().map { records ->
+        records.collectEntries { meta, bed, tbi -> [(meta.id): [fasta: meta.fasta, bed: bed, index: tbi]] }
+    }
+    comparisons.combine(bedmethyl_by_sample).flatMap { selection, beds ->
+        selection.pairs.collect { pair ->
+            [pair.sample_a, pair.sample_b].each { sample ->
+                if (!beds.containsKey(sample)) {
+                    error "DMR comparison '${pair.id}' has no usable genome-wide 6mA pileup for sample '${sample}'. Check for 6mA tags and coverage."
+                }
+            }
+            def control = beds[pair.sample_a]
+            def experiment = beds[pair.sample_b]
+            tuple(pair + regions, control.bed, control.index, experiment.bed, experiment.index, control.fasta)
+        }
+    }.multiMap { meta, bed_a, index_a, bed_b, index_b, fasta ->
+        pair: tuple(meta, bed_a, index_a, bed_b, index_b)
+        fasta: fasta
+    }
+}
+
+def dmrRegions(value) {
+    if (!value) {
+        return [:]
+    }
+    def regions = file(value, checkIfExists: true).toRealPath()
+    // The shared process accepts the BED through ext.args. Hash it as task metadata.
+    def digest = java.security.MessageDigest.getInstance('SHA-256')
+    regions.withInputStream { stream ->
+        new java.security.DigestInputStream(stream, digest).transferTo(java.io.OutputStream.nullOutputStream())
+    }
+    [regions_bed: regions.toString(), regions_sha256: digest.digest().encodeHex().toString()]
 }
 
 // Sample-level meta: drops the per-barcode fields.
@@ -286,6 +371,7 @@ workflow {
     ch_bigwig     = channel.empty()
     ch_bedmethyl  = channel.empty()
     ch_methylation_bigwig = channel.empty()
+    ch_dmr        = channel.empty()
     ch_motifs     = channel.empty()
 
     if (params.basecalling.redo) {
@@ -403,55 +489,77 @@ workflow {
         ch_consensus = SAMTOOLS_CONSENSUS.out.fasta
     }
 
+    def methylation_enabled = params.methylation?.enabled
+    def dmr_enabled = params.dmr?.enabled
+    if (dmr_enabled && !params.dmr.comparisons) {
+        error 'dmr.comparisons is required when DMR is enabled.'
+    }
+    def comparisons = dmr_enabled ? dmrComparisons(params.dmr.comparisons, sample_ch) : null
+    def regions = dmr_enabled ? dmrRegions(params.dmr.regions_bed) : [:]
+
     // Pileup uses MM/ML tags from the input BAM or a modified-base calling run.
-    if (params.methylation?.enabled) {
-        def requested = params.methylation.modifications?.tokenize()?.unique()
-        if (!requested || requested.any { !(it in ['5mC', '5hmC', '6mA']) }) {
+    if (methylation_enabled || dmr_enabled) {
+        def requested = methylation_enabled ? params.methylation.modifications?.tokenize()?.unique() : []
+        if (methylation_enabled && (!requested || requested.any { !(it in ['5mC', '5hmC', '6mA']) })) {
             error "methylation.modifications must be a space-separated selection of 5mC, 5hmC and 6mA."
         }
 
-        SAMTOOLS_MODIFICATION_CODES(bam_ch.map { meta, bam, bai -> tuple(meta, bam) })
+        analysis_bams = methylation_enabled ? bam_ch : selectDmrSamples(bam_ch, comparisons)
+        SAMTOOLS_MODIFICATION_CODES(analysis_bams.map { meta, bam, bai -> tuple(meta, bam) })
         codes_by_sample = SAMTOOLS_MODIFICATION_CODES.out.codes.map { meta, codes -> tuple(meta.id, codes) }
-        track_inputs = bam_ch.map { meta, bam, bai -> tuple(meta.id, meta, bam, bai) }
+        track_inputs = analysis_bams.map { meta, bam, bai -> tuple(meta.id, meta, bam, bai) }
             .join(codes_by_sample)
             .map { id, meta, bam, bai, codes -> tuple(meta, bam, bai, meta.fasta, meta.fai, codes) }
-        cpg_inputs = modkitPileupInputs(cpgPileupSamples(track_inputs, requested))
-        MODKIT_PILEUP_CPG_COMBINED(cpg_inputs.bam, cpg_inputs.fasta)
-        MODKIT_PILEUP_CPG_STRANDED(cpg_inputs.bam, cpg_inputs.fasta)
-
+        adenine_samples = track_inputs
+        if (!('6mA' in requested)) {
+            adenine_samples = dmr_enabled ? selectDmrSamples(track_inputs, comparisons) : channel.empty()
+        }
         adenine_inputs = modkitPileupInputs(
-            track_inputs.filter { meta, bam, bai, fasta, fai, codes ->
-                '6mA' in requested && codes.text.readLines().contains('6mA')
+            adenine_samples.filter { meta, bam, bai, fasta, fai, codes ->
+                codes.text.readLines().contains('6mA')
             }
         )
         MODKIT_PILEUP_6MA(adenine_inputs.bam, adenine_inputs.fasta)
 
-        conversion_inputs = methylationConversionInputs(
-            track_inputs,
-            MODKIT_PILEUP_CPG_COMBINED.out.bedmethyl,
-            MODKIT_PILEUP_CPG_STRANDED.out.bedmethyl,
-            MODKIT_PILEUP_6MA.out.bedmethyl
-        )
-        MODKIT_PREPARE_METHYLATION_TRACKS(conversion_inputs, requested)
-        MODKIT_BEDMETHYL_BIGWIG(methylationBigwigInputs(MODKIT_PREPARE_METHYLATION_TRACKS.out.track_inputs))
-        ch_methylation_bigwig = methylationTrackResults(
-            MODKIT_BEDMETHYL_BIGWIG.out.bigwig,
-            MODKIT_PREPARE_METHYLATION_TRACKS.out.reports
-        )
+        if (methylation_enabled) {
+            cpg_inputs = modkitPileupInputs(cpgPileupSamples(track_inputs, requested))
+            MODKIT_PILEUP_CPG_COMBINED(cpg_inputs.bam, cpg_inputs.fasta)
+            MODKIT_PILEUP_CPG_STRANDED(cpg_inputs.bam, cpg_inputs.fasta)
 
-        // Keep the unrestricted bedMethyl for existing analyses and motif search.
-        pileup_in = modkitPileupInputs(
-            track_inputs.filter { meta, bam, bai, fasta, fai, codes -> codes.text.readLines().contains('any') }
-        )
-        MODKIT_PILEUP(pileup_in.bam, pileup_in.fasta)
-        ch_bedmethyl = MODKIT_PILEUP.out.bedmethyl
-        if (params.methylation?.motif_search) {
-            motif_in = MODKIT_PILEUP.out.bedmethyl.multiMap { meta, bed ->
-                bed:   tuple(meta, bed)
-                fasta: faidxFor(meta)
+            conversion_inputs = methylationConversionInputs(
+                track_inputs,
+                MODKIT_PILEUP_CPG_COMBINED.out.bedmethyl,
+                MODKIT_PILEUP_CPG_STRANDED.out.bedmethyl,
+                MODKIT_PILEUP_6MA.out.bedmethyl
+            )
+            MODKIT_PREPARE_METHYLATION_TRACKS(conversion_inputs, requested)
+            MODKIT_BEDMETHYL_BIGWIG(methylationBigwigInputs(MODKIT_PREPARE_METHYLATION_TRACKS.out.track_inputs))
+            ch_methylation_bigwig = methylationTrackResults(
+                MODKIT_BEDMETHYL_BIGWIG.out.bigwig,
+                MODKIT_PREPARE_METHYLATION_TRACKS.out.reports
+            )
+
+            // Keep the unrestricted bedMethyl for existing analyses and motif search.
+            pileup_in = modkitPileupInputs(
+                track_inputs.filter { meta, bam, bai, fasta, fai, codes -> codes.text.readLines().contains('any') }
+            )
+            MODKIT_PILEUP(pileup_in.bam, pileup_in.fasta)
+            ch_bedmethyl = MODKIT_PILEUP.out.bedmethyl
+            if (params.methylation?.motif_search) {
+                motif_in = MODKIT_PILEUP.out.bedmethyl.multiMap { meta, bed ->
+                    bed:   tuple(meta, bed)
+                    fasta: faidxFor(meta)
+                }
+                MODKIT_MOTIF_SEARCH(motif_in.bed, motif_in.fasta)
+                ch_motifs = MODKIT_MOTIF_SEARCH.out.motifs
             }
-            MODKIT_MOTIF_SEARCH(motif_in.bed, motif_in.fasta)
-            ch_motifs = MODKIT_MOTIF_SEARCH.out.motifs
+        }
+
+        if (dmr_enabled) {
+            SAMTOOLS_PREPARE_DMR_BEDMETHYL(selectDmrSamples(MODKIT_PILEUP_6MA.out.bedmethyl, comparisons))
+            dmr_in = dmrPairInputs(comparisons, SAMTOOLS_PREPARE_DMR_BEDMETHYL.out.indexed, regions)
+            MODKIT_DMR_PAIR(dmr_in.pair, dmr_in.fasta, 'A')
+            ch_dmr = MODKIT_DMR_PAIR.out.dmr
         }
     }
 
@@ -465,6 +573,7 @@ workflow {
     bigwig     = ch_bigwig
     bedmethyl  = ch_bedmethyl
     methylation_bigwig = ch_methylation_bigwig
+    dmr        = ch_dmr
     motifs     = ch_motifs
 }
 
@@ -479,5 +588,6 @@ output {
     bigwig     { path { record -> record.drop(1) >> 'bigwig/' } }
     bedmethyl  { path { record -> record.drop(1) >> 'methylation/' } }
     methylation_bigwig { path { record -> record[0] >> record[1] } }
+    dmr        { path { record -> record[1] >> "methylation/dmr/${record[0].id}/" } }
     motifs     { path { record -> record.drop(1) >> 'methylation/motifs/' } }
 }
