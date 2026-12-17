@@ -27,7 +27,7 @@ alignment:
 # Adapter/primer trimming with `dorado trim`, before any alignment path.
 # Off by default: dorado basecaller already trims, so this is for reads from elsewhere.
 trim:
-  enabled: true
+  enabled: false
 
 # Read filtering uses samtools on the aligned BAM and preserves MM/ML tags.
 filter:
@@ -41,13 +41,13 @@ filter:
 #   modifications : space-separated selection from '5mC 5hmC 6mA'
 #                   5mC and 5hmC tracks are CpG-restricted. 6mA is genome-wide.
 #                   See methylation/<sample>.methylation_status.tsv for missing marks.
-#   motif_search  : additionally run `modkit motif search` on the unrestricted pileup
+#   motif_search  : enable to run `modkit motif search` on the unrestricted pileup
 # Apply a common confidence cutoff to both types of pileup with a Nextflow config:
 #   withName: 'MODKIT_PILEUP(_.*)?' { ext.pileup_args = '--filter-threshold 0.8' }
 methylation:
   enabled: true
   modifications: '5mC 5hmC 6mA'
-  motif_search: true
+  motif_search: false
 
 # Optional pairwise 6mA analysis. See README for the comparisons CSV format.
 # Paths are relative to the directory where Nextflow is launched.
@@ -56,12 +56,12 @@ dmr:
   comparisons: null
   regions_bed: null
 
-# Per-sample consensus genome FASTA, built from the pileup with
+# Optional per-sample consensus genome FASTA, built from the pileup with
 # `samtools consensus` -- no variant calling involved.
 #   min_depth : positions covered by fewer reads than this become N, so
 #               deletions show up as N-runs instead of reference sequence
 consensus:
-  enabled: true
+  enabled: false
   min_depth: 10
   min_mapq: 20
 
