@@ -250,7 +250,7 @@ dmr:
 See [Pairwise differential 6mA](#pairwise-differential-6ma) for how to read the
 difference and specify an optional regions BED.
 
-### The full column set
+### If you prefer preparing your samplesheet manually:
 
 For a manually prepared sheet, use the
 [samplesheet template](assets/samplesheet_template.csv) or the full column names:
