@@ -112,7 +112,7 @@ nano params.cluster.yaml     # or vim, or edit it in your interactive session.
 ```
 
 Set `samplesheet` to your CSV and `outdir` to your results directory. If you
-have BAM or POD5 folders, you can [generate the samplesheet](#generate-a-samplesheet-from-a-sequencing-data-folder).
+have BAM or POD5 folders, you can [generate the samplesheet](#1-use-the-samplesheet-helper).
 Set `reference_dir` if your reference paths are relative to a separate directory.
 For re-basecalling, also check `basecalling.model` and
 `basecalling.modified_bases`. See [Key parameters](#key-parameters).
@@ -197,10 +197,13 @@ If you enable re-basecalling or trimming, or select Dorado alignment, install [D
 
 ## Preparing your inputs
 
-A **samplesheet is the only way in** — set `samplesheet` and the pipeline reads
-everything from it. There is no reads-directory mode.
+The pipeline reads its inputs from the CSV you set as `samplesheet` in your
+params file. You can prepare that CSV in two ways.
 
-### Generate a samplesheet from a sequencing data folder
+1. [Use the samplesheet helper](#1-use-the-samplesheet-helper) to generate it from BAM or POD5 folders.
+2. [Prepare the samplesheet manually](#2-prepare-the-samplesheet-manually) using the template or the full column names.
+
+### 1. Use the samplesheet helper
 
 Start with the [BAM example](assets/bam_directories.example.csv) or the
 [POD5 example](assets/pod5_directories.example.csv). Fill in
@@ -250,7 +253,7 @@ dmr:
 See [Pairwise differential 6mA](#pairwise-differential-6ma) for how to read the
 difference and specify an optional regions BED.
 
-### If you prefer preparing your samplesheet manually:
+### 2. Prepare the samplesheet manually
 
 For a manually prepared sheet, use the
 [samplesheet template](assets/samplesheet_template.csv) or the full column names:
