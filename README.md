@@ -217,11 +217,12 @@ curl -fsSL "https://raw.githubusercontent.com/EIT-GBI/nf-dnaseq-ont-winnowmap/$p
   python3 - data_directories.csv --output-dir run_inputs
 ```
 
-The helper searches the listed folders and their subfolders. It writes one row
-per BAM or one row per folder directly containing POD5 files. Each samplesheet
-uses a single input format. Rows are sorted by sample ID and path, and parts of
-the same sample repeat the same ID. Relative paths resolve from the input CSV
-directory. The helper rejects empty input folders and duplicate files.
+List each barcode folder on its own row, repeating the sample ID for barcodes
+from the same sample. The helper scans only the files directly inside each
+listed folder and reports how many BAM or POD5 files it found. It writes one
+row per BAM or one row per POD5 folder, sorted by sample ID and path. Each
+samplesheet uses a single input format. Relative paths resolve from the input
+CSV directory. The helper rejects empty input folders and duplicate files.
 
 In your params file, set `samplesheet: run_inputs/samplesheet.csv`. Set
 `basecalling.redo` to `false` for BAMs or `true` for POD5s, then use the
@@ -229,18 +230,18 @@ In your params file, set `samplesheet: run_inputs/samplesheet.csv`. Set
 
 #### Optional 6mA subtraction
 
-Use `compare.csv` for pairwise 6mA subtraction with Modkit DMR. Each row tells
-the pipeline which two samples to compare. In this example, the subtraction
-of interest is **hCENP − Igg_mouse**, using `Igg_mouse` as the background.
+Use `compare.csv` for pairwise 6mA subtraction with Modkit DMR. Pass
+`--compare CONTROL EXPERIMENTAL`, with the control sample ID first. This
+example uses `Rabbit_IgG` as the control for **mCENP-A − Rabbit_IgG**.
 
 To generate both CSVs, replace the last line of the command above with:
 
 ```bash
-  python3 - data_directories.csv --output-dir run_inputs --compare hCENP Igg_mouse
+  python3 - data_directories.csv --output-dir run_inputs --compare Rabbit_IgG mCENP-A
 ```
 
-Replace `hCENP` and `Igg_mouse` with sample IDs from your input CSV. Repeat
-`--compare SAMPLE_A SAMPLE_B` for more pairs. To use the generated
+Replace `Rabbit_IgG` and `mCENP-A` with sample IDs from your input CSV. Repeat
+`--compare CONTROL EXPERIMENTAL` for more pairs. To use the generated
 `run_inputs/compare.csv`, add this to your params file:
 
 ```yaml
@@ -466,7 +467,7 @@ process {
 ### Pairwise differential 6mA
 
 **Generate the comparison CSV with the samplesheet helper.** Add
-`--compare SAMPLE_A SAMPLE_B` to `prepare_samplesheet.py` as shown in
+`--compare CONTROL EXPERIMENTAL` to `prepare_samplesheet.py` as shown in
 [Optional 6mA subtraction](#optional-6ma-subtraction) above. The helper writes
 `run_inputs/compare.csv` alongside `run_inputs/samplesheet.csv`.
 
@@ -484,20 +485,17 @@ If you prepare the comparison CSV by hand, use one row per pair and set
 
 ```csv
 comparison,sample_a,sample_b
-hCENP_vs_Igg_mouse,hCENP,Igg_mouse
+Rabbit_IgG_vs_mCENP-A,Rabbit_IgG,mCENP-A
 ```
 
-Use the final samplesheet IDs, including for samples with several barcode rows. Each pair must have two distinct IDs that use the same reference FASTA path. The comparison name must be unique and start with a letter or number. The rest can contain letters, numbers, dots, underscores, or hyphens. Modkit receives `sample_a` as its first sample and `sample_b` as its second.
+Use the final samplesheet IDs, including for samples with several barcode rows. Each pair must have two distinct IDs that use the same reference FASTA path. The comparison name must be unique and start with a letter or number. The rest can contain letters, numbers, dots, underscores, or hyphens. The helper writes the control as `sample_a` and the experimental sample as `sample_b`.
 
-For this pair, the background-subtracted 6mA fraction is **hCENP − Igg_mouse**.
-For example, 60% 6mA in hCENP and 20% in Igg_mouse gives **+40 percentage
-points**, stored as `0.40` in the site-level `effect_size` field. A negative
-site-level difference means hCENP has less 6mA at that position.
-
-The pinned Modkit 0.6.4 reports the opposite sign for the region-level
-`effect_size` when a regions BED is supplied. For a consistent
-`sample_a − sample_b` subtraction in either mode, subtract column 14
-(`b_pct_modified`) from column 13 (`a_pct_modified`) in the output BED.
+For **mCENP-A − Rabbit_IgG**, subtract column 13 (`a_pct_modified`, control)
+from column 14 (`b_pct_modified`, experimental) in the output BED. For
+example, 60% in mCENP-A and 20% in Rabbit_IgG gives **+40 percentage points**.
+This calculation works for both sites and regions. Modkit 0.6.4's
+`effect_size` uses control minus experimental at individual sites and
+experimental minus control when a regions BED is supplied.
 
 Winnowmap uses the genome-wide 6mA pileup, compresses and indexes it once per selected sample, and calls `modkit dmr pair` with `--base A --single-code a`. A sample needs 6mA tags and 6mA records with valid coverage. DMR can run with standard methylation outputs disabled or with 6mA omitted from the BigWig selection.
 
