@@ -466,16 +466,22 @@ process {
 
 ### Pairwise differential 6mA
 
-Set the following in your parameters file:
+**Generate the comparison CSV with the samplesheet helper.** Add
+`--compare SAMPLE_A SAMPLE_B` to `prepare_samplesheet.py` as shown in
+[Optional comparison CSV](#optional-comparison-csv) above. The helper writes
+`run_inputs/compare.csv` alongside `run_inputs/samplesheet.csv`.
+
+Point `dmr.comparisons` at that generated file in your params file:
 
 ```yaml
 dmr:
   enabled: true
-  comparisons: comparisons.csv
+  comparisons: run_inputs/compare.csv
   regions_bed: null
 ```
 
-Use one row per comparison:
+If you prepare the comparison CSV by hand, use one row per pair and set
+`dmr.comparisons` to the path to your file.
 
 ```csv
 comparison,sample_a,sample_b
