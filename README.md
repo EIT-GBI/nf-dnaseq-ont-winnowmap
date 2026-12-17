@@ -227,7 +227,7 @@ In your params file, set `samplesheet: run_inputs/samplesheet.csv`. Set
 `basecalling.redo` to `false` for BAMs or `true` for POD5s, then use the
 [usual cluster submission](#4-submit-the-run).
 
-#### Optional comparison CSV
+#### Optional 6mA subtraction
 
 Use `compare.csv` for pairwise 6mA subtraction with Modkit DMR. Each row tells
 the pipeline which two samples to compare. In this example, the subtraction
@@ -467,7 +467,7 @@ process {
 
 **Generate the comparison CSV with the samplesheet helper.** Add
 `--compare SAMPLE_A SAMPLE_B` to `prepare_samplesheet.py` as shown in
-[Optional comparison CSV](#optional-comparison-csv) above. The helper writes
+[Optional 6mA subtraction](#optional-6ma-subtraction) above. The helper writes
 `run_inputs/compare.csv` alongside `run_inputs/samplesheet.csv`.
 
 Point `dmr.comparisons` at that generated file in your params file:
