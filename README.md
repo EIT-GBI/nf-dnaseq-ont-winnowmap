@@ -229,10 +229,9 @@ In your params file, set `samplesheet: run_inputs/samplesheet.csv`. Set
 
 #### Optional comparison CSV
 
-Use `compare.csv` when you want to see how much 6mA differs between two
-samples. Each row tells the pipeline which pair to compare. In this example,
-`hCENP` is the sample of interest and `Igg_mouse` is the background you want
-to subtract.
+Use `compare.csv` for pairwise 6mA subtraction with Modkit DMR. Each row tells
+the pipeline which two samples to compare. In this example, the subtraction
+of interest is **hCENP − Igg_mouse**, using `Igg_mouse` as the background.
 
 To generate both CSVs, replace the last line of the command above with:
 
