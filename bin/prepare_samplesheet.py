@@ -4,6 +4,7 @@
 import argparse
 import csv
 import re
+import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -44,10 +45,16 @@ def read_manifest(manifest):
             if references.setdefault(sample, reference) != reference:
                 raise ValueError(f"Sample '{sample}' uses different references across input rows.")
 
+            print(f"Scanning '{sample}': {directory}", file=sys.stderr, flush=True)
             files = sorted(
-                path for path in directory.rglob('*')
+                path for path in directory.iterdir()
                 if path.suffix.lower() in supported and path.is_file()
             )
+            bam_count = sum(path.suffix.lower() == '.bam' for path in files)
+            counts = f'BAM files found: {bam_count}'
+            if '.pod5' in supported:
+                counts += f', POD5 files found: {len(files) - bam_count}'
+            print(f'  {counts}', file=sys.stderr, flush=True)
             if not files:
                 kinds = 'BAM' if directory_column == 'bam_directory' else 'BAM or POD5'
                 raise ValueError(f"Sample '{sample}': no {kinds} files found in {directory}")
@@ -62,8 +69,6 @@ def read_manifest(manifest):
                 )
             input_format = formats.pop()
 
-            # Dorado reads the POD5 files directly inside each submitted directory.
-            inputs = set()
             for path in files:
                 info = path.stat()
                 identity = (info.st_dev, info.st_ino)
@@ -71,7 +76,8 @@ def read_manifest(manifest):
                     kind = input_format[1:].upper()
                     raise ValueError(f'Duplicate {kind} input: {path} (already listed via {seen_files[identity]})')
                 seen_files[identity] = path
-                inputs.add(path.parent if input_format == '.pod5' else path.resolve())
+            # Dorado reads the POD5 files directly inside each submitted directory.
+            inputs = [directory] if input_format == '.pod5' else [path.resolve() for path in files]
             rows.extend((sample, str(path), reference) for path in inputs)
 
     if not rows:
@@ -119,7 +125,7 @@ def main():
     parser.add_argument('input_csv', type=Path, help='CSV with sample,data_directory,reference columns')
     parser.add_argument('--output-dir', type=Path, default=Path('.'),
                         help='directory for samplesheet.csv and optional compare.csv (default: current directory)')
-    parser.add_argument('--compare', nargs=2, action='append', default=[], metavar=('SAMPLE_A', 'SAMPLE_B'),
+    parser.add_argument('--compare', nargs=2, action='append', default=[], metavar=('CONTROL', 'EXPERIMENTAL'),
                         help='add a DMR pair in control, then experimental order (repeatable)')
     args = parser.parse_args()
 

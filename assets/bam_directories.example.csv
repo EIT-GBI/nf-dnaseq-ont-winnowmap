@@ -1,3 +1,3 @@
 sample,data_directory,reference
-hCENP,/path/to/hCENP/bam_pass,/path/to/reference.fa
-Igg_mouse,/path/to/Igg_mouse/bam_pass,/path/to/reference.fa
+Rabbit_IgG,/path/to/Rabbit_IgG/bam_pass/barcode01,/path/to/reference.fa
+mCENP-A,/path/to/mCENP-A/bam_pass/barcode02,/path/to/reference.fa

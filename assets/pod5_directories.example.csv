@@ -1,3 +1,3 @@
 sample,data_directory,reference
-hCENP,/path/to/hCENP/pod5_pass,/path/to/reference.fa
-Igg_mouse,/path/to/Igg_mouse/pod5_pass,/path/to/reference.fa
+Rabbit_IgG,/path/to/Rabbit_IgG/pod5_pass/barcode01,/path/to/reference.fa
+mCENP-A,/path/to/mCENP-A/pod5_pass/barcode02,/path/to/reference.fa

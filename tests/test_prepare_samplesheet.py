@@ -47,17 +47,19 @@ class PrepareSamplesheetTests(unittest.TestCase):
         self.assertIn(message, result.stderr)
         self.assertFalse(self.output.exists())
 
-    def test_expands_nested_bams_with_stable_order_and_repeated_ids(self):
-        last = self.create_input('a, run/z/part.bam')
-        first = self.create_input('a, run/a/part.BAM')
+    def test_scans_listed_folders_only_with_progress_and_stable_order(self):
+        last = self.create_input('a, run/z.bam')
+        first = self.create_input('a, run/a.BAM')
         extra = self.create_input('second_run/extra.bam')
         other = self.create_input('b_run/reads.bam')
-        self.create_input('a, run/a/ignore.txt')
+        self.create_input('a, run/nested/ignore.bam')
         self.write_manifest(('B', 'b_run', 'ref.fa'), ('A', 'second_run', 'ref.fa'),
                             ('A', 'a, run', './ref.fa'))
 
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Scanning 'A': {first.parent}\n  BAM files found: 2", result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [str(self.output / 'samplesheet.csv')])
         reference = str(self.manifest.parent / 'ref.fa')
         self.assertEqual(self.read_csv('samplesheet.csv'), [
             ['id', 'reads', 'reference'],
@@ -68,20 +70,23 @@ class PrepareSamplesheetTests(unittest.TestCase):
         ])
         self.assertFalse((self.output / 'compare.csv').exists())
 
-    def test_groups_pod5_files_by_their_immediate_directories(self):
-        root_file = self.create_input('run/pod5_pass/direct.pod5')
+    def test_lists_each_selected_pod5_folder_once(self):
         barcode_file = self.create_input('run/pod5_pass/barcode01/part1.pod5')
         self.create_input('run/pod5_pass/barcode01/part2.pod5')
-        self.create_input('run/pod5_pass/empty/notes.txt')
-        self.write_manifest(('A', 'run/pod5_pass', 'ref.fa'))
+        second_barcode_file = self.create_input('run/pod5_pass/barcode02/part1.pod5')
+        self.create_input('run/pod5_pass/barcode01/nested/ignore.pod5')
+        self.write_manifest(('A', str(second_barcode_file.parent), 'ref.fa'),
+                            ('A', str(barcode_file.parent), 'ref.fa'))
 
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Scanning 'A': {barcode_file.parent}\n  BAM files found: 0, POD5 files found: 2",
+                      result.stderr)
         reference = str(self.manifest.parent / 'ref.fa')
         self.assertEqual(self.read_csv('samplesheet.csv'), [
             ['id', 'reads', 'reference'],
-            ['A', str(root_file.parent), reference],
             ['A', str(barcode_file.parent), reference],
+            ['A', str(second_barcode_file.parent), reference],
         ])
 
     def test_rejects_mixed_input_formats(self):
@@ -89,7 +94,8 @@ class PrepareSamplesheetTests(unittest.TestCase):
         self.create_input('two/reads.pod5')
         self.write_manifest(('A', 'one', 'ref.fa'), ('B', 'two', 'ref.fa'))
         self.assert_error('use a single input format per samplesheet')
-        self.write_manifest(('A', '.', 'ref.fa'))
+        self.create_input('one/also.pod5')
+        self.write_manifest(('A', 'one', 'ref.fa'))
         self.assert_error('use a single input format per samplesheet')
 
     def test_legacy_bam_directory_header_still_works(self):
@@ -103,21 +109,22 @@ class PrepareSamplesheetTests(unittest.TestCase):
     def test_writes_only_requested_pairs_in_argument_order(self):
         for directory in ('one', 'two', 'three'):
             self.create_input(f'{directory}/reads.bam')
-        self.write_manifest(('hCENP', 'one', 'ref.fa'), ('Igg_mouse', 'two', 'ref.fa'),
+        self.write_manifest(('Rabbit_IgG', 'one', 'ref.fa'), ('mCENP-A', 'two', 'ref.fa'),
                             ('other sample', 'three', 'ref.fa'))
-        result = self.run_script('--compare', 'hCENP', 'Igg_mouse',
-                                 '--compare', 'other sample', 'hCENP')
+        result = self.run_script('--compare', 'Rabbit_IgG', 'mCENP-A',
+                                 '--compare', 'Rabbit_IgG', 'other sample')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.read_csv('compare.csv'), [
             ['comparison', 'sample_a', 'sample_b'],
-            ['hCENP_vs_Igg_mouse', 'hCENP', 'Igg_mouse'],
-            ['other_sample_vs_hCENP', 'other sample', 'hCENP'],
+            ['Rabbit_IgG_vs_mCENP-A', 'Rabbit_IgG', 'mCENP-A'],
+            ['Rabbit_IgG_vs_other_sample', 'Rabbit_IgG', 'other sample'],
         ])
 
     def test_writes_comparison_for_pod5_samples(self):
         self.create_input('control/pod5_pass/reads.pod5')
         self.create_input('treatment/pod5_pass/reads.pod5')
-        self.write_manifest(('control', 'control', 'ref.fa'), ('treatment', 'treatment', 'ref.fa'))
+        self.write_manifest(('control', 'control/pod5_pass', 'ref.fa'),
+                            ('treatment', 'treatment/pod5_pass', 'ref.fa'))
 
         result = self.run_script('--compare', 'control', 'treatment')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -126,8 +133,8 @@ class PrepareSamplesheetTests(unittest.TestCase):
             ['control_vs_treatment', 'control', 'treatment'],
         ])
 
-    def test_rejects_directory_without_bams(self):
-        self.create_input('empty/README.txt')
+    def test_rejects_directory_with_only_nested_bams(self):
+        self.create_input('empty/nested/reads.bam')
         self.write_manifest(('A', 'empty', 'ref.fa'))
         self.assert_error('no BAM or POD5 files found')
 
@@ -139,9 +146,9 @@ class PrepareSamplesheetTests(unittest.TestCase):
         self.write_manifest(('A', 'one', 'ref.fa'), ('B', 'two', 'ref.fa'))
         self.assert_error('Duplicate BAM input')
 
-    def test_rejects_duplicate_pod5_from_overlapping_folders(self):
+    def test_rejects_duplicate_pod5_from_repeated_folders(self):
         self.create_input('run/barcode01/reads.pod5')
-        self.write_manifest(('A', 'run', 'ref.fa'), ('A', 'run/barcode01', 'ref.fa'))
+        self.write_manifest(('A', 'run/barcode01', 'ref.fa'), ('A', 'run/barcode01', 'ref.fa'))
         self.assert_error('Duplicate POD5 input')
 
     def test_rejects_unknown_self_and_duplicate_comparisons(self):
