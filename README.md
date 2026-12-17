@@ -111,7 +111,11 @@ curl -O https://raw.githubusercontent.com/EIT-GBI/nf-dnaseq-ont-winnowmap/main/p
 nano params.cluster.yaml     # or vim, or edit it in your interactive session.
 ```
 
-At minimum set `samplesheet`, `reference_dir`, and `outdir`. If you are re-basecalling, also check `basecalling.model` and `basecalling.modified_bases`. See [Key parameters](#key-parameters).
+Set `samplesheet` to your CSV and `outdir` to your results directory. If you
+have BAM or POD5 folders, you can [generate the samplesheet](#generate-a-samplesheet-from-a-sequencing-data-folder).
+Set `reference_dir` if your reference paths are relative to a separate directory.
+For re-basecalling, also check `basecalling.model` and
+`basecalling.modified_bases`. See [Key parameters](#key-parameters).
 
 ### 4. Submit the run
 
@@ -196,41 +200,60 @@ If you enable re-basecalling or trimming, or select Dorado alignment, install [D
 A **samplesheet is the only way in** — set `samplesheet` and the pipeline reads
 everything from it. There is no reads-directory mode.
 
-### Start from the template
+### Generate a samplesheet from a sequencing data folder
+
+Start with the [BAM example](assets/bam_directories.example.csv) or the
+[POD5 example](assets/pod5_directories.example.csv). Fill in
+`sample,data_directory,reference` and save the CSV as `data_directories.csv`
+in your cluster run directory. From there, run the helper directly from GitHub:
 
 ```bash
-curl -O https://raw.githubusercontent.com/EIT-GBI/nf-dnaseq-ont-winnowmap/main/assets/samplesheet_template.csv
+set -o pipefail
+pipeline_ref=main
+curl -fsSL "https://raw.githubusercontent.com/EIT-GBI/nf-dnaseq-ont-winnowmap/$pipeline_ref/bin/prepare_samplesheet.py" |
+  python3 - data_directories.csv --output-dir run_inputs
 ```
 
-That gives you one mock row to edit:
+The helper searches the listed folders and their subfolders. It writes one row
+per BAM or one row per folder directly containing POD5 files. Each samplesheet
+uses a single input format. Rows are sorted by sample ID and path, and parts of
+the same sample repeat the same ID. Relative paths resolve from the input CSV
+directory. The helper rejects empty input folders and duplicate files.
 
-```csv
-id,sample,reads,reference
-SAMPLE1,my first sample,/path/to/reads/SAMPLE1/barcode01/calls.bam,ecoli/genome.fasta
+In your params file, set `samplesheet: run_inputs/samplesheet.csv`. Set
+`basecalling.redo` to `false` for BAMs or `true` for POD5s, then use the
+[usual cluster submission](#4-submit-the-run).
+
+#### Optional comparison CSV
+
+Use `compare.csv` when you want to see how much 6mA differs between two
+samples. Each row tells the pipeline which pair to compare. In this example,
+`hCENP` is the sample of interest and `Igg_mouse` is the background you want
+to subtract.
+
+To generate both CSVs, replace the last line of the command above with:
+
+```bash
+  python3 - data_directories.csv --output-dir run_inputs --compare hCENP Igg_mouse
 ```
 
-Replace the row with one per **(sample, barcode)** — see
-[One sample, several barcodes](#one-sample-several-barcodes) — then point
-`samplesheet` at the file:
+Replace `hCENP` and `Igg_mouse` with sample IDs from your input CSV. Repeat
+`--compare SAMPLE_A SAMPLE_B` for more pairs. To use the generated
+`run_inputs/compare.csv`, add this to your params file:
 
 ```yaml
-samplesheet: '/abs/path/to/samplesheet_template.csv'
+dmr:
+  enabled: true
+  comparisons: run_inputs/compare.csv
 ```
 
-| Column | Required | Meaning |
-|---|---|---|
-| `id` | yes | Unique sample identifier (the link to LIMS/ELN); used for output filenames and the process `tag` |
-| `sample` | no | Human-readable sample name. Defaults to `id` |
-| `reads` | yes | POD5 **directory** (when `basecalling.redo: true`), or a basecalled BAM with `MM`/`ML` tags for modification analysis (when `false`) |
-| `reference` | yes | Reference FASTA, **relative to `reference_dir`** (or absolute) |
-
-Relative `reads` paths resolve against the samplesheet's own directory, relative
-`reference` paths against `reference_dir`. Absolute paths and URLs are used as-is.
+See [Pairwise differential 6mA](#pairwise-differential-6ma) for how to read the
+difference and specify an optional regions BED.
 
 ### The full column set
 
-The template uses short, friendly column names. They are aliases for the schema
-shared with the short-read pipelines, which you can write out in full instead:
+For a manually prepared sheet, use the
+[samplesheet template](assets/samplesheet_template.csv) or the full column names:
 
 ```csv
 id,name,ont_r,fasta,fai
@@ -242,9 +265,13 @@ wt,wild type,/abs/path/pod5_pass/barcode42,misc/simon_methylation/wt.fa,misc/sim
 |---|---|---|---|
 | `id` | `id` | yes | Unique sample identifier |
 | `name` | `sample` | no | Human-readable sample name. Defaults to `id` |
-| `ont_r` | `reads` | yes | ONT reads for one barcode |
+| `ont_r` | `reads` | yes | Basecalled BAM, or a POD5 file or directory when re-basecalling |
 | `fasta` | `reference` | yes | Reference FASTA |
 | `fai` | — | no | Path to an existing FASTA index. Defaults to `<fasta>.fai` |
+
+Relative read paths resolve from the samplesheet directory. Relative FASTA
+paths resolve from `reference_dir` when set, or from the samplesheet directory
+otherwise.
 
 The shared schema also carries `il_r1`/`il_r2`, `av_r1`/`av_r2` and `pb_r` for
 the other platforms; this pipeline is ONT-only and ignores them.
@@ -451,6 +478,16 @@ hCENP_vs_Igg_mouse,hCENP,Igg_mouse
 ```
 
 Use the final samplesheet IDs, including for samples with several barcode rows. Each pair must have two distinct IDs that use the same reference FASTA path. The comparison name must be unique and start with a letter or number. The rest can contain letters, numbers, dots, underscores, or hyphens. Modkit receives `sample_a` as its first sample and `sample_b` as its second.
+
+For this pair, the background-subtracted 6mA fraction is **hCENP − Igg_mouse**.
+For example, 60% 6mA in hCENP and 20% in Igg_mouse gives **+40 percentage
+points**, stored as `0.40` in the site-level `effect_size` field. A negative
+site-level difference means hCENP has less 6mA at that position.
+
+The pinned Modkit 0.6.4 reports the opposite sign for the region-level
+`effect_size` when a regions BED is supplied. For a consistent
+`sample_a − sample_b` subtraction in either mode, subtract column 14
+(`b_pct_modified`) from column 13 (`a_pct_modified`) in the output BED.
 
 Winnowmap uses the genome-wide 6mA pileup, compresses and indexes it once per selected sample, and calls `modkit dmr pair` with `--base A --single-code a`. A sample needs 6mA tags and 6mA records with valid coverage. DMR can run with standard methylation outputs disabled or with 6mA omitted from the BigWig selection.
 

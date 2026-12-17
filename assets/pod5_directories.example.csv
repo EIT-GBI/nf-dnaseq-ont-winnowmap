@@ -1,0 +1,3 @@
+sample,data_directory,reference
+hCENP,/path/to/hCENP/pod5_pass,/path/to/reference.fa
+Igg_mouse,/path/to/Igg_mouse/pod5_pass,/path/to/reference.fa
