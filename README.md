@@ -441,26 +441,28 @@ The 6mA pileup selects adenine modifications genome-wide and retains the origina
 
 Each sample has a `<sample>.methylation_status.tsv` report with site counts and the number of 6mA overlaps omitted from the main track. The pipeline checks the aligned reads for the requested Dorado SAM modification codes (`m`, `h`, and `a`). Missing tags or a lack of valid coverage are reported explicitly. A track is written only when it has valid sites.
 
-Check the confidence threshold in the relevant pileup task's work directory:
+#### Pileup confidence cutoff
+
+**By default, Modkit calculates the cutoff automatically.** For the 6mA
+pileup, it estimates the cutoff for each sample from the 10th percentile of
+sampled call confidence, so the numerical value can vary between samples.
+Check the cutoff used in the `MODKIT_PILEUP_6MA` task's work directory:
 
 ```bash
 grep -i threshold /path/to/pileup-task/SAMPLE.modkit_pileup.log
 ```
 
-It is set at the 10th percentile of per-call *confidence*, so a value near 0.8 means 90% of calls are more than 80% confident. Pin it explicitly if the automatic choice looks wrong:
+For an optional fixed cutoff, the following example sets the 6mA pileup to
+`0.8`. Save it in a separate Nextflow config such as `pileup-threshold.config`
+and add `-c pileup-threshold.config` to your Nextflow command.
 
 ```groovy
-withName: 'MODKIT_PILEUP(_.*)?' { ext.pileup_args = '--filter-threshold 0.8' }
+process {
+    withName: 'MODKIT_PILEUP_6MA' {
+        ext.pileup_args = '--filter-threshold 0.8'
+    }
+}
 ```
-
-Then plot the distribution of per-site percentages. A working experiment is **bimodal** — a large mass near 0% and a distinct mass near 100%:
-
-```bash
-awk '$4=="a" && $10>=20 {b=int($11/10); c[b]++} END {for(i=0;i<10;i++) printf "%3d-%3d%%  %8d\n", i*10, i*10+9, c[i]}' \
-  $outdir/methylation/SAMPLE.bedmethyl.bed
-```
-
-A smear across the middle bins means the calls are not separating methylated from unmethylated, and motif discovery downstream will be noise.
 
 ### Pairwise differential 6mA
 
