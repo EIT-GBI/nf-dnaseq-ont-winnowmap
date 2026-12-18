@@ -52,7 +52,7 @@ flowchart TD
     M --> N2[BEDTOOLS_BIGWIG<br/><i>coverage track for IGV/UCSC</i>]
     M --> CO[SAMTOOLS_CONSENSUS<br/><i>when consensus.enabled</i>]
     M --> P{methylation.enabled}
-    P -->|true| Q[MODKIT_PILEUP<br/><i>unrestricted bedMethyl</i>]
+    P -->|when requested or needed for motifs| Q[MODKIT_PILEUP<br/><i>unrestricted bedMethyl</i>]
     P -->|true| T[MODKIT_PILEUP aliases<br/><i>CpG and genome-wide 6mA</i>]
     T --> PT[MODKIT_PREPARE_METHYLATION_TRACKS]
     PT --> BW[MODKIT_BEDMETHYL_BIGWIG<br/><i>methylation tracks for IGV/UCSC</i>]
@@ -301,18 +301,17 @@ Whether a sample needs merging is decided up front, from the number of rows it
 has. If it has more than one, basecalling, trimming, alignment and filtering run
 **once per row**, in parallel, and every file they produce is suffixed `_1`,
 `_2` … in order of the read path, so the numbering is stable across runs. `SAMTOOLS_MERGE` joins them straight after
-filtering, and the merged BAM takes the **plain sample name** — so for a
-two-barcode `RMC` with filtering on:
+filtering, and the merged BAM takes the **plain sample name**. A two-barcode
+`RMC` with filtering on publishes:
 
 ```
-aligned/    RMC_1.sorted.bam    RMC_2.sorted.bam
-filtered/   RMC_1.filtered.bam  RMC_2.filtered.bam   RMC.bam   <- merged
+filtered/   RMC.bam   RMC.bam.bai
 ```
 
-The merged BAM is published next to the parts it came from — `filtered/` when
-`filter.enabled`, `aligned/` otherwise — rather than in a folder of its own, and
-everything from QC onwards sees one BAM per sample. A sample with a single row
-never gets a suffix and skips the merge entirely.
+Downstream tasks use one BAM per sample. The pipeline publishes the final
+BAM and index in `filtered/` when filtering is enabled and in `aligned/`
+otherwise. A sample with a single row skips merging and publishes its final
+single-part BAM and index.
 
 > Rows of the same `id` that disagree on the name, reference or platform are a
 > hard error — it almost always means two different samples were given the same `id`.
@@ -349,6 +348,7 @@ These live in `params.cluster.yaml`:
 | `samplesheet` | Path to the samplesheet CSV (**required**) |
 | `reference_dir` | Root directory holding reference genomes + `.fai` indexes |
 | `outdir` | Where published results go |
+| `keep_intermediate_bams` | Keep per-part aligned and filtered BAMs and indexes in work for resume (default: `true`) |
 | `basecalling.redo` | `true` → reads are raw POD5 and get re-basecalled on GPU; `false` → reads are already basecalled |
 | `basecalling.model` | Path to a model baked into the container, or a bare model name (Dorado downloads it — needs internet on the node) |
 | `basecalling.modified_bases` | Space-separated Dorado modification model codes, e.g. `'4mC_5mC 6mA'`. Applies when `basecalling.redo` is true. Leave empty for canonical-only calling with a simplex model |
@@ -362,6 +362,9 @@ These live in `params.cluster.yaml`:
 | `methylation.enabled` | Produce per-site bedMethyl and methylation bigWig tracks when modification tags are available (default: `true`) |
 | `methylation.modifications` | Space-separated track selection from `5mC 5hmC 6mA` (default: all three) |
 | `methylation.motif_search` | Additionally run `modkit motif search` on the unrestricted pileup (default: `false`) |
+| `methylation.unrestricted_pileup` | Generate a general bedMethyl for all available marks (default: `false`; motif search also enables it) |
+| `methylation.strand_specific` | Produce separate plus- and minus-strand tracks (default: `false`) |
+| `methylation.signed_nonoverlap` | Produce the signed 6mA track for nonoverlapping positions (default: `false`) |
 | `dmr.enabled` | Run pairwise differential 6mA analysis (default: `false`) |
 | `dmr.comparisons` | CSV listing the comparisons to run, required when DMR is enabled |
 | `dmr.regions_bed` | Optional BED of regions to score, with per-site scoring when omitted |
@@ -425,21 +428,33 @@ A single read is one noisy observation. `MODKIT_PILEUP` stacks every read coveri
 
 ### Methylation bigWigs
 
-Set `methylation.modifications` to the marks you want to view, for example `'5mC 5hmC'` for a CpG run. This only changes methylation analysis, so an existing run can reuse its basecalling and alignment tasks with `-resume`. Use a new `-output-dir` in the same launch directory when changing the selection to keep earlier and current tracks separate. The unrestricted `methylation/<sample>.bedmethyl.bed` remains available for other marks and motif discovery.
+Set `methylation.modifications` to the marks you want to view, for example `'5mC 5hmC'` for a CpG run. An existing run can reuse basecalling and alignment with `-resume`. Use a new `-output-dir` in the same launch directory to keep earlier tracks separate. Set `methylation.unrestricted_pileup: true` to also write a general `methylation/<sample>.bedmethyl.bed.gz`. Motif search generates this pileup automatically.
 
 Winnowmap prepares the strand and modification records for each track. The shared Modkit `MODKIT_BEDMETHYL_BIGWIG` process then converts each prepared bedMethyl file to one BigWig.
 
-| Folder under `methylation/` | Main track | Strand-specific tracks |
+| Folder under `methylation/` | Default track | Optional strand-specific tracks |
 |---|---|---|
 | `CpG_5mC/` | `<sample>.CpG_5mC.combined.bw` | `strand_specific/<sample>.CpG_5mC.{plus,minus}.bw` |
 | `CpG_5hmC/` | `<sample>.CpG_5hmC.combined.bw` | `strand_specific/<sample>.CpG_5hmC.{plus,minus}.bw` |
-| `6mA/` | `<sample>.6mA.signed_nonoverlap.bw` | `strand_specific/<sample>.6mA.{plus,minus}.bw` |
+| `6mA/` | `<sample>.6mA.unstranded.bw` | `strand_specific/<sample>.6mA.{plus,minus}.bw` |
 
-The CpG main tracks use Modkit 0.6.4's `--cpg --combine-strands`. Modkit sums valid read counts for the CpG dyad before calculating percent modified (0–100). 5mC and 5hmC have separate bigWigs and corresponding `*.combined.bedmethyl.bed` files. A second CpG-restricted pileup supplies the strand-specific tracks at their original positions. The combined CpG, stranded CpG, and 6mA runs each call the shared `MODKIT_PILEUP` process with their own options.
+The CpG main tracks use Modkit 0.6.4's `--cpg --combine-strands`. Modkit sums
+valid read counts for the CpG dyad before calculating percent modified (0–100).
+5mC and 5hmC have separate BigWigs and compressed combined bedMethyl files.
+The separate CpG pileup and strand-specific track preparation run only when
+`methylation.strand_specific: true`.
 
-The 6mA pileup selects adenine modifications genome-wide and retains the original strand calls in `<sample>.6mA.genome_wide.bedmethyl.bed`. The main viewing track shows plus-strand percentages above zero and minus-strand percentages below zero. A single bigWig can store only one value per coordinate. Modkit 0.6.4's built-in conversion normally keeps the strand with higher valid coverage at an overlap, or the first record on a tie. The pipeline omits these sites from the main track and retains both values in the strand-specific tracks, where percentages are unsigned.
+The unstranded 6mA BigWig shows unsigned 0–100 percentages from both strands
+at their individual coordinates. The genome-wide
+`<sample>.6mA.genome_wide.bedmethyl.bed.gz` preserves all original records
+and strand annotations. If two records have the same coordinate, the
+pipeline lists those coordinates in
+`<sample>.6mA.duplicate_coordinates.tsv.gz` and skips the unstranded
+BigWig and any differences that depend on it. Set
+`methylation.signed_nonoverlap: true` for the optional legacy signed track.
 
-Each sample has a `<sample>.methylation_status.tsv` report with site counts and the number of 6mA overlaps omitted from the main track. The pipeline checks the aligned reads for the requested Dorado SAM modification codes (`m`, `h`, and `a`). Missing tags or a lack of valid coverage are reported explicitly. A track is written only when it has valid sites.
+The `<sample>.methylation_status.tsv` report gives a status and count per
+track, including missing modification tags and missing valid coverage.
 
 #### Pileup confidence cutoff
 
@@ -501,7 +516,19 @@ Winnowmap uses the genome-wide 6mA pileup, compresses and indexes it once per se
 
 The default result is per-site. Set `dmr.regions_bed` to a tab-delimited BED with at least chromosome, start, and end columns to get region-level scores. BED and CSV paths are relative to the run directory. On the cluster, place the BED on a filesystem shared with the workers.
 
-Each comparison writes `methylation/dmr/<comparison>/<comparison>.dmr.bed`. To add comparisons to an existing run, use `-resume` from the same launch directory with the same inputs and work directory. Nextflow can reuse upstream results, including the dedicated 6mA pileups when they were already run.
+Each comparison with usable 6mA pileups writes its Modkit statistical scores
+to `methylation/dmr/<comparison>/<comparison>.dmr.bed.gz`. The companion
+`<comparison>.6mA.difference.bw` directly reports experimental minus control
+in percentage points at identical positions with valid calls in both samples,
+even when a regions BED is used for the statistical analysis. Missing values
+leave gaps. The `<comparison>.6mA.difference_status.tsv` records skipped
+outputs, including duplicate coordinates, missing 6mA tags, and comparisons
+with no shared usable positions. Duplicate coordinates suppress only the
+dependent tracks, so the strand-aware input still feeds the statistical DMR.
+
+To add comparisons to an existing run, use `-resume` from the same launch
+directory with the same inputs and work directory. Nextflow can reuse the
+dedicated 6mA pileups when they were already run.
 
 ### Motif discovery
 
@@ -574,17 +601,15 @@ Results are published under `outdir`:
 
 ```
 outdir/
-├── basecalled/           # unaligned BAM with MM/ML tags (when redo: true)
-├── trimmed/              # adapter-trimmed unaligned BAM
-├── aligned/              # sorted BAM + .bai (parts as _1/_2)
-├── filtered/             # length/quality-filtered BAM + .bai; parts as _1/_2,
-│                         #   plus the merged <sample>.bam for multi-row samples
+├── aligned/             # final sample BAM and index when filtering is off
+├── filtered/            # final sample BAM and index when filtering is on
 ├── consensus/            # consensus FASTA when consensus.enabled
 ├── bigwig/               # per-sample coverage track (.bw) for IGV / UCSC
-├── methylation/          # unrestricted bedMethyl (per-site % modified)
-│   ├── CpG_5mC/          # combined-strand bedMethyl and BigWig, plus strand_specific/
-│   ├── CpG_5hmC/         # combined-strand bedMethyl and BigWig, plus strand_specific/
-│   ├── 6mA/             # genome-wide bedMethyl and signed BigWig, plus strand_specific/
+├── methylation/         # optional unrestricted bedMethyl (.bed.gz)
+│   ├── CpG_5mC/         # compressed combined bedMethyl and BigWig
+│   ├── CpG_5hmC/        # compressed combined bedMethyl and BigWig
+│   ├── 6mA/             # compressed genome-wide bedMethyl and unstranded BigWig
+│   ├── dmr/             # compressed pairwise scores, difference BigWigs, and reports
 │   ├── *.methylation_status.tsv
 │   └── motifs/           # de novo motif TSVs
 └── qc/
@@ -598,6 +623,44 @@ samtools quickcheck -v $outdir/*/*.bam
 ```
 
 Anything listed is truncated; the intact copy is still in that task's `work/` directory.
+
+### Storage and resume
+
+The pipeline keeps per-part aligned and filtered BAMs and their indexes in
+`work/` by default. Set `keep_intermediate_bams: false` to remove those
+files for multi-part samples after their merged BAM and index pass validation.
+Cleanup also removes matching symbolic links in the current output directory
+from earlier runs. Subsequent `-resume` runs can regenerate deleted parts.
+Original inputs and final sample BAMs and indexes are kept.
+
+Allow space for basecalled and trimmed BAMs, FASTQs, reference indexes, Meryl
+files, and per-part BAMs while processing and merging are in flight. The
+shared DMR process retains its declared plain BED in `work/` for resume and
+the pipeline publishes a compressed copy. BigWig conversion and sorting can
+also use temporary disk space.
+
+From the launch directory, start this monitor before submitting a full run
+and stop it after the run finishes. Substitute your actual work and results
+directories if they differ.
+
+```bash
+mkdir -p work results
+while true; do
+  total_kib=$(du -sk -- work results | awk '{total += $1} END {print total}')
+  printf '%s\t%s\n' "$(date -Iseconds)" "$total_kib"
+  sleep 60
+done | tee storage.tsv
+```
+
+Report the largest sampled total in GiB:
+
+```bash
+awk '$2 > peak {peak = $2} END {printf "%.1f GiB\n", peak / 1048576}' storage.tsv
+```
+
+The sampled peak can miss short-lived spikes. Include any task scratch,
+input staging, or container cache on other filesystems when measuring against
+a storage quota. The full-run peak depends on the data and task concurrency.
 
 ---
 

@@ -5,18 +5,21 @@ process SAMTOOLS_PREPARE_DMR_BEDMETHYL {
     tuple val(meta), path(pileup, stageAs: 'pileup.bed')
 
     output:
-    tuple val(meta), path('adenine.bed.gz'), path('adenine.bed.gz.tbi'), emit: indexed
+    tuple val(meta), path('adenine.bed.gz'), path('adenine.bed.gz.tbi'), optional: true, emit: indexed
 
     script:
     """
     set -euo pipefail
-    gzip -cdf "${pileup}" | awk '\$4 == "a" && \$10 > 0' > adenine.bed
-    if [[ ! -s adenine.bed ]]; then
-        echo 'The sample has no 6mA bedMethyl records with valid coverage.' >&2
-        exit 1
+    gzip -cdf "${pileup}" | awk '
+        \$4 == "a" && \$10 > 0 { print; found=1 }
+        END { print found + 0 > "valid.count" }
+    ' | bgzip -c > adenine.bed.gz
+    if [[ \$(cat valid.count) == 1 ]]; then
+        tabix -p bed adenine.bed.gz
+    else
+        rm -- adenine.bed.gz
     fi
-    bgzip -c adenine.bed > adenine.bed.gz
-    tabix -p bed adenine.bed.gz
+    rm -- valid.count
     """
 
     stub:

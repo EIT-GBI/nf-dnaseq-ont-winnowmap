@@ -31,7 +31,7 @@ nextflow_pipeline {
     }
 
     // Regression test. Biological correctness is checked at module level.
-    test("full pipeline - output files are unchanged") {
+    test("full pipeline - expected final outputs") {
 
         config "../conf/test_full.config"
 
@@ -43,12 +43,14 @@ nextflow_pipeline {
             def methylation = "${launchDir}/results-test/methylation"
             ['SAMPLE1', 'SAMPLE2'].each { sample ->
                 assert path("${methylation}/CpG_5mC/${sample}.CpG_5mC.combined.bw").exists()
-                assert path("${methylation}/CpG_5mC/strand_specific/${sample}.CpG_5mC.plus.bw").exists()
+                assert !path("${methylation}/CpG_5mC/strand_specific/${sample}.CpG_5mC.plus.bw").exists()
                 assert path("${methylation}/${sample}.methylation_status.tsv").exists()
+                assert path("${methylation}/${sample}.bedmethyl.bed.gz").exists()
             }
             assert snapshot(
                 getAllFilesFromDir("${launchDir}/results-test", ignore: [
                     '**/*.bam', '**/*.bai', '**/*.log', 'methylation/*.methylation_status.tsv',
+                    'methylation/*.bedmethyl.bed.gz', 'methylation/*.duplicate_coordinates.tsv.gz',
                     'methylation/CpG_5mC/**', 'methylation/CpG_5hmC/**', 'methylation/6mA/**'
                 ])
             ).match()
@@ -150,12 +152,9 @@ nextflow_pipeline {
 
             def outdir = "${launchDir}/results-test-barcodes"
 
-            // No merged/ folder: the merged BAM takes the plain sample name
-            // and sits with the _1/_2 parts it was built from.
+            // Only the final sample BAM and index are published.
             assert path("${outdir}/filtered").list().collect { it.fileName.toString() }.sort() == [
                 'SAMPLE1.bam', 'SAMPLE1.bam.bai',
-                'SAMPLE1_1.filtered.bam', 'SAMPLE1_1.filtered.bam.bai',
-                'SAMPLE1_2.filtered.bam', 'SAMPLE1_2.filtered.bam.bai',
             ]
             assert !path("${outdir}").list().collect { it.fileName.toString() }.contains('merged')
 

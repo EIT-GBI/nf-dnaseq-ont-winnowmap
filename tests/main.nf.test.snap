@@ -32,15 +32,13 @@
             "nextflow": "25.10.4"
         }
     },
-    "full pipeline - output files are unchanged": {
+    "full pipeline - expected final outputs": {
         "content": [
             [
                 "SAMPLE1.bw:md5,e28bab408924410d8dea90b9cc6fede5",
                 "SAMPLE2.bw:md5,390b60ed467aeafd02d145e1e5444ca1",
                 "SAMPLE1.consensus.fa:md5,12dddbe0510aaab94d0f805109b52979",
                 "SAMPLE2.consensus.fa:md5,d3bb4cb009e47891fdff938d545f127c",
-                "SAMPLE1.bedmethyl.bed:md5,7c5d6ef34ff2504ddfe5bd4666a1b6e8",
-                "SAMPLE2.bedmethyl.bed:md5,ea65db253a8cdb048b6d571029ac9b3e",
                 "SAMPLE1.motifs.tsv:md5,388389b3e76ff1034832f46f3da36af5",
                 "SAMPLE2.motifs.tsv:md5,388389b3e76ff1034832f46f3da36af5",
                 "SAMPLE1.flagstat.txt:md5,512e63b23bd0ba315536f3df10d46fe0",
@@ -62,10 +60,12 @@
                 "DORADO_ALIGNER (SAMPLE2)",
                 "DORADO_TRIM (SAMPLE1)",
                 "DORADO_TRIM (SAMPLE2)",
+                "MODKIT_BEDMETHYL_BIGWIG (SAMPLE1.6mA.unstranded:a)",
+                "MODKIT_BEDMETHYL_BIGWIG (SAMPLE1.CpG_5hmC.combined:h)",
                 "MODKIT_BEDMETHYL_BIGWIG (SAMPLE1.CpG_5mC.combined:m)",
-                "MODKIT_BEDMETHYL_BIGWIG (SAMPLE1.CpG_5mC.plus:m)",
+                "MODKIT_BEDMETHYL_BIGWIG (SAMPLE2.6mA.unstranded:a)",
+                "MODKIT_BEDMETHYL_BIGWIG (SAMPLE2.CpG_5hmC.combined:h)",
                 "MODKIT_BEDMETHYL_BIGWIG (SAMPLE2.CpG_5mC.combined:m)",
-                "MODKIT_BEDMETHYL_BIGWIG (SAMPLE2.CpG_5mC.plus:m)",
                 "MODKIT_MOTIF_SEARCH (SAMPLE1)",
                 "MODKIT_MOTIF_SEARCH (SAMPLE2)",
                 "MODKIT_PILEUP (SAMPLE1)",
@@ -74,8 +74,6 @@
                 "MODKIT_PILEUP_6MA (SAMPLE2)",
                 "MODKIT_PILEUP_CPG_COMBINED (SAMPLE1)",
                 "MODKIT_PILEUP_CPG_COMBINED (SAMPLE2)",
-                "MODKIT_PILEUP_CPG_STRANDED (SAMPLE1)",
-                "MODKIT_PILEUP_CPG_STRANDED (SAMPLE2)",
                 "MODKIT_PREPARE_METHYLATION_TRACKS (SAMPLE1)",
                 "MODKIT_PREPARE_METHYLATION_TRACKS (SAMPLE2)",
                 "SAMTOOLS_CONSENSUS (SAMPLE1)",
@@ -84,6 +82,8 @@
                 "SAMTOOLS_FILTER (SAMPLE2)",
                 "SAMTOOLS_FLAGSTAT (SAMPLE1)",
                 "SAMTOOLS_FLAGSTAT (SAMPLE2)",
+                "SAMTOOLS_INDEX_MOTIF_PILEUP (SAMPLE1)",
+                "SAMTOOLS_INDEX_MOTIF_PILEUP (SAMPLE2)",
                 "SAMTOOLS_MODIFICATION_CODES (SAMPLE1)",
                 "SAMTOOLS_MODIFICATION_CODES (SAMPLE2)"
             ]

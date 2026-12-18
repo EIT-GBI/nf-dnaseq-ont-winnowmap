@@ -18,15 +18,19 @@ include { SAMTOOLS_MERGE } from './modules/local/samtools/merge/main.nf'
 include { SAMTOOLS_FLAGSTAT } from './modules/samtools/flagstat/main.nf'
 include { SAMTOOLS_MODIFICATION_CODES } from './modules/local/samtools/modification_codes/main.nf'
 include { SAMTOOLS_PREPARE_DMR_BEDMETHYL } from './modules/local/samtools/prepare_dmr_bedmethyl/main.nf'
+include { SAMTOOLS_VALIDATE_MERGED_BAM } from './modules/local/samtools/validate_merged_bam/main.nf'
+include { SAMTOOLS_INDEX_MOTIF_PILEUP } from './modules/local/samtools/index_motif_pileup/main.nf'
 include { NANOPLOT_NANOPLOT } from './modules/nanoplot/nanoplot/main.nf'
 include { MODKIT_PILEUP } from './modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_COMBINED } from './modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_CPG_STRANDED } from './modules/modkit/pileup/main.nf'
 include { MODKIT_PILEUP as MODKIT_PILEUP_6MA } from './modules/modkit/pileup/main.nf'
 include { MODKIT_PREPARE_METHYLATION_TRACKS } from './modules/local/modkit/prepare_methylation_tracks/main.nf'
-include { MODKIT_BEDMETHYL_BIGWIG } from './modules/modkit/bedmethyl_bigwig/main.nf'
-include { MODKIT_MOTIF_SEARCH } from './modules/modkit/motif_search/main.nf'
+include { MODKIT_BEDMETHYL_BIGWIG } from './modules/local/modkit/compressed_bedmethyl_bigwig/main.nf'
+include { MODKIT_MOTIF_SEARCH } from './modules/local/modkit/indexed_motif_search/main.nf'
 include { MODKIT_DMR_PAIR } from './modules/modkit/dmr_pair/main.nf'
+include { COMPRESS_DMR } from './modules/local/compress_dmr/main.nf'
+include { BEDTOOLS_6MA_DIFFERENCE } from './modules/local/bedtools/6ma_difference/main.nf'
 include { SAMTOOLS_CONSENSUS } from './modules/samtools/consensus/main.nf'
 include { BEDTOOLS_BIGWIG } from './modules/bedtools/bigwig/main.nf'
 
@@ -104,10 +108,11 @@ def methylationBigwigInputs(prepared_tracks) {
         beds.collect { bed ->
             def folder = bed.parent.name == 'strand_specific' ? bed.parent.parent.name : bed.parent.name
             def code = [CpG_5mC: 'm', CpG_5hmC: 'h', '6mA': 'a'][folder]
+            def name = bed.name - ~/\.bed\.gz$/
             def meta = [
-                id: bed.baseName,
-                signed: code == 'a' && bed.baseName.endsWith('.signed_nonoverlap'),
-                destination: methylationResultPath(bed, "${bed.baseName}.bw"),
+                id: name,
+                signed: code == 'a' && name.endsWith('.signed_nonoverlap'),
+                destination: methylationResultPath(bed, "${name}.bw"),
             ]
             tuple(meta, bed, fai, code)
         }
@@ -176,12 +181,7 @@ def dmrPairInputs(comparisons, indexed, regions) {
         records.collectEntries { meta, bed, tbi -> [(meta.id): [fasta: meta.fasta, bed: bed, index: tbi]] }
     }
     comparisons.combine(bedmethyl_by_sample).flatMap { selection, beds ->
-        selection.pairs.collect { pair ->
-            [pair.sample_a, pair.sample_b].each { sample ->
-                if (!beds.containsKey(sample)) {
-                    error "DMR comparison '${pair.id}' has no usable genome-wide 6mA pileup for sample '${sample}'. Check for 6mA tags and coverage."
-                }
-            }
+        selection.pairs.findAll { beds.containsKey(it.sample_a) && beds.containsKey(it.sample_b) }.collect { pair ->
             def control = beds[pair.sample_a]
             def experiment = beds[pair.sample_b]
             tuple(pair + regions, control.bed, control.index, experiment.bed, experiment.index, control.fasta)
@@ -190,6 +190,55 @@ def dmrPairInputs(comparisons, indexed, regions) {
         pair: tuple(meta, bed_a, index_a, bed_b, index_b)
         fasta: fasta
     }
+}
+
+def differenceInputs(comparisons, prepared, indexed, statistics) {
+    def by_sample = prepared.toList().map { records ->
+        records.collectEntries { meta, report, bed ->
+            def status = bed ? 'ok' : report.readLines()
+                .find { it.startsWith('6mA\tunstranded\t') }?.split('\t')?.getAt(2)
+            [(meta.id): [bed: bed, status: status ?: 'no_valid_coverage', fai: meta.fai]]
+        }
+    }
+    def ready = indexed.toList().map { records -> [ids: records.collect { it[0].id }.toSet()] }
+    def scored = statistics.toList().map { records ->
+        records.collectEntries { meta, bed -> [(meta.id): bed.size() ? 'ok' : 'empty_result'] }
+    }
+    comparisons.combine(by_sample).combine(ready).combine(scored).flatMap { selection, samples, inputs, stats ->
+        selection.pairs.collect { pair ->
+            def control = samples[pair.sample_a]
+            def experiment = samples[pair.sample_b]
+            def meta = pair + [
+                control_status: control.status,
+                experiment_status: experiment.status,
+                dmr_status: inputs.ids.containsAll([pair.sample_a, pair.sample_b])
+                    ? (stats[pair.id] ?: 'skipped_insufficient_data') : 'skipped_no_usable_6mA',
+            ]
+            tuple(meta, control.bed, experiment.bed, control.fai)
+        }
+    }
+}
+
+def removeIntermediateBams(validated, intermediates, outdir, bam_sets) {
+    def by_sample = intermediates
+        .filter { meta, bam, bai -> meta.n_parts > 1 }
+        .map { meta, bam, bai -> tuple(groupKey(meta.sample, meta.n_parts * bam_sets), [bam, bai]) }
+        .groupTuple()
+        .map { key, parts -> tuple(key.getGroupTarget(), parts) }
+    validated.map { meta, stamp -> tuple(meta.id, stamp) }
+        .join(by_sample)
+        .subscribe { id, stamp, parts ->
+            parts.flatten().each { path ->
+                ['aligned', 'filtered'].each { folder ->
+                    def published = outdir.resolve(folder).resolve(path.name)
+                    if (java.nio.file.Files.isSymbolicLink(published) && java.nio.file.Files.exists(published)
+                        && java.nio.file.Files.isSameFile(published, path)) {
+                        java.nio.file.Files.deleteIfExists(published)
+                    }
+                }
+                java.nio.file.Files.deleteIfExists(path)
+            }
+        }
 }
 
 def dmrRegions(value) {
@@ -364,20 +413,20 @@ workflow {
     reads_ch = readsWithIndexes(index_in, SAMTOOLS_FAIDX.out.fai)
 
     // Declared up front so publish: can name them even when a branch is off.
-    ch_basecalled = channel.empty()
-    ch_trimmed    = channel.empty()
+    ch_aligned    = channel.empty()
     ch_filtered   = channel.empty()
     ch_consensus  = channel.empty()
     ch_bigwig     = channel.empty()
     ch_bedmethyl  = channel.empty()
     ch_methylation_bigwig = channel.empty()
+    ch_adenine    = channel.empty()
     ch_dmr        = channel.empty()
+    ch_difference = channel.empty()
     ch_motifs     = channel.empty()
 
     if (params.basecalling.redo) {
         DORADO_BASECALLER(reads_ch, params.basecalling.model)
         ubam_ch       = DORADO_BASECALLER.out.ubam
-        ch_basecalled = DORADO_BASECALLER.out.ubam
     }
     else {
         ubam_ch = reads_ch
@@ -386,7 +435,6 @@ workflow {
     if (params.trim.enabled) {
         DORADO_TRIM(ubam_ch)
         trimmed_ch = DORADO_TRIM.out.ubam
-        ch_trimmed = DORADO_TRIM.out.ubam
     }
     else {
         trimmed_ch = ubam_ch
@@ -432,7 +480,6 @@ workflow {
     if (params.filter.enabled) {
         SAMTOOLS_FILTER(aligned_ch.map { meta, bam, _bai -> tuple(meta, bam) })
         parts_ch    = SAMTOOLS_FILTER.out.filtered
-        ch_filtered = SAMTOOLS_FILTER.out.filtered
     }
     else {
         parts_ch = aligned_ch
@@ -457,18 +504,28 @@ workflow {
         .map { meta, bam, bai -> tuple(sampleMeta(meta), bam, bai) }
         .mix(SAMTOOLS_MERGE.out.bam)
 
-    // The merged BAM is published alongside the parts it was built from rather
-    // than in a folder of its own.
-    ch_aligned = aligned_ch
     if (params.filter.enabled) {
-        ch_filtered = ch_filtered.mix(SAMTOOLS_MERGE.out.bam)
+        ch_filtered = bam_ch
     }
     else {
-        ch_aligned = ch_aligned.mix(SAMTOOLS_MERGE.out.bam)
+        ch_aligned = bam_ch
     }
 
-    // QC 
-    SAMTOOLS_FLAGSTAT(bam_ch.map {meta, bam, _bai -> tuple(meta, bam) })
+    SAMTOOLS_FLAGSTAT(bam_ch.map { meta, bam, bai -> tuple(meta, bam) })
+
+    if (params.keep_intermediate_bams?.toString() == 'false') {
+        // Only filtering and merging consume per-part BAMs. Both have completed
+        // for this sample once the merge result can be validated.
+        SAMTOOLS_VALIDATE_MERGED_BAM(SAMTOOLS_MERGE.out.bam)
+        intermediates = params.filter.enabled ? aligned_ch.mix(parts_ch) : aligned_ch
+        validated = SAMTOOLS_VALIDATE_MERGED_BAM.out.validated
+            .join(SAMTOOLS_FLAGSTAT.out.flagstat)
+            .map { meta, stamp, stats -> tuple(meta, stamp) }
+        removeIntermediateBams(
+            validated, intermediates, workflow.outputDir,
+            params.filter.enabled ? 2 : 1
+        )
+    }
 
     // Coverage track, post-merge so a multi-barcode sample gets one track.
     if (params.bigwig?.enabled) {
@@ -491,6 +548,9 @@ workflow {
 
     def methylation_enabled = params.methylation?.enabled
     def dmr_enabled = params.dmr?.enabled
+    def strand_specific = methylation_enabled && params.methylation.strand_specific?.toString() == 'true'
+    def signed_nonoverlap = methylation_enabled && params.methylation.signed_nonoverlap?.toString() == 'true'
+    def unrestricted_pileup = params.methylation.unrestricted_pileup?.toString() == 'true'
     if (dmr_enabled && !params.dmr.comparisons) {
         error 'dmr.comparisons is required when DMR is enabled.'
     }
@@ -520,36 +580,47 @@ workflow {
             }
         )
         MODKIT_PILEUP_6MA(adenine_inputs.bam, adenine_inputs.fasta)
+        ch_adenine = MODKIT_PILEUP_6MA.out.bedmethyl
 
         if (methylation_enabled) {
             cpg_inputs = modkitPileupInputs(cpgPileupSamples(track_inputs, requested))
             MODKIT_PILEUP_CPG_COMBINED(cpg_inputs.bam, cpg_inputs.fasta)
-            MODKIT_PILEUP_CPG_STRANDED(cpg_inputs.bam, cpg_inputs.fasta)
+            if (strand_specific) {
+                MODKIT_PILEUP_CPG_STRANDED(cpg_inputs.bam, cpg_inputs.fasta)
+            }
+        }
 
-            conversion_inputs = methylationConversionInputs(
-                track_inputs,
-                MODKIT_PILEUP_CPG_COMBINED.out.bedmethyl,
-                MODKIT_PILEUP_CPG_STRANDED.out.bedmethyl,
-                MODKIT_PILEUP_6MA.out.bedmethyl
-            )
-            MODKIT_PREPARE_METHYLATION_TRACKS(conversion_inputs, requested)
-            MODKIT_BEDMETHYL_BIGWIG(methylationBigwigInputs(MODKIT_PREPARE_METHYLATION_TRACKS.out.track_inputs))
-            ch_methylation_bigwig = methylationTrackResults(
-                MODKIT_BEDMETHYL_BIGWIG.out.bigwig,
-                MODKIT_PREPARE_METHYLATION_TRACKS.out.reports
-            )
+        conversion_inputs = methylationConversionInputs(
+            track_inputs,
+            methylation_enabled ? MODKIT_PILEUP_CPG_COMBINED.out.bedmethyl : channel.empty(),
+            strand_specific ? MODKIT_PILEUP_CPG_STRANDED.out.bedmethyl : channel.empty(),
+            MODKIT_PILEUP_6MA.out.bedmethyl
+        )
+        MODKIT_PREPARE_METHYLATION_TRACKS(
+            conversion_inputs, requested, dmr_enabled ? comparisons.map { it.sample_ids }.first() : [],
+            strand_specific, signed_nonoverlap
+        )
+        MODKIT_BEDMETHYL_BIGWIG(methylationBigwigInputs(MODKIT_PREPARE_METHYLATION_TRACKS.out.track_inputs)
+            .filter { meta, bed, fai, code -> code != 'a' || '6mA' in requested })
+        ch_methylation_bigwig = methylationTrackResults(
+            MODKIT_BEDMETHYL_BIGWIG.out.bigwig,
+            MODKIT_PREPARE_METHYLATION_TRACKS.out.reports
+        )
 
-            // Keep the unrestricted bedMethyl for existing analyses and motif search.
+        if (methylation_enabled && (unrestricted_pileup || params.methylation.motif_search)) {
             pileup_in = modkitPileupInputs(
                 track_inputs.filter { meta, bam, bai, fasta, fai, codes -> codes.text.readLines().contains('any') }
             )
             MODKIT_PILEUP(pileup_in.bam, pileup_in.fasta)
             ch_bedmethyl = MODKIT_PILEUP.out.bedmethyl
             if (params.methylation?.motif_search) {
-                motif_in = MODKIT_PILEUP.out.bedmethyl.multiMap { meta, bed ->
-                    bed:   tuple(meta, bed)
-                    fasta: faidxFor(meta)
-                }
+                SAMTOOLS_INDEX_MOTIF_PILEUP(MODKIT_PILEUP.out.bedmethyl)
+                motif_in = MODKIT_PILEUP.out.bedmethyl
+                    .join(SAMTOOLS_INDEX_MOTIF_PILEUP.out.index)
+                    .multiMap { meta, bed, tbi ->
+                        bed:   tuple(meta, bed, tbi)
+                        fasta: faidxFor(meta)
+                    }
                 MODKIT_MOTIF_SEARCH(motif_in.bed, motif_in.fasta)
                 ch_motifs = MODKIT_MOTIF_SEARCH.out.motifs
             }
@@ -559,35 +630,41 @@ workflow {
             SAMTOOLS_PREPARE_DMR_BEDMETHYL(selectDmrSamples(MODKIT_PILEUP_6MA.out.bedmethyl, comparisons))
             dmr_in = dmrPairInputs(comparisons, SAMTOOLS_PREPARE_DMR_BEDMETHYL.out.indexed, regions)
             MODKIT_DMR_PAIR(dmr_in.pair, dmr_in.fasta, 'A')
-            ch_dmr = MODKIT_DMR_PAIR.out.dmr
+            COMPRESS_DMR(MODKIT_DMR_PAIR.out.dmr)
+            ch_dmr = COMPRESS_DMR.out.dmr
+            BEDTOOLS_6MA_DIFFERENCE(differenceInputs(
+                comparisons, MODKIT_PREPARE_METHYLATION_TRACKS.out.sixma,
+                SAMTOOLS_PREPARE_DMR_BEDMETHYL.out.indexed, MODKIT_DMR_PAIR.out.dmr
+            ))
+            ch_difference = BEDTOOLS_6MA_DIFFERENCE.out.result
         }
     }
 
     publish:
-    basecalled  = ch_basecalled
-    trimmed    = ch_trimmed
     aligned    = ch_aligned
     filtered   = ch_filtered
     flagstat   = SAMTOOLS_FLAGSTAT.out.flagstat
     consensus  = ch_consensus
     bigwig     = ch_bigwig
     bedmethyl  = ch_bedmethyl
+    adenine    = ch_adenine
     methylation_bigwig = ch_methylation_bigwig
     dmr        = ch_dmr
+    difference = ch_difference
     motifs     = ch_motifs
 }
 
 // Publish only the result files after each tuple's metadata map.
 output {
-    basecalled { path { record -> record.drop(1) >> 'basecalled/' } }
-    trimmed    { path { record -> record.drop(1) >> 'trimmed/' } }
     aligned    { path { record -> record.drop(1) >> 'aligned/' } }
     filtered   { path { record -> record.drop(1) >> 'filtered/' } }
     flagstat   { path { record -> record.drop(1) >> 'qc/flagstat/' } }
     consensus  { path { record -> record.drop(1) >> 'consensus/' } }
     bigwig     { path { record -> record.drop(1) >> 'bigwig/' } }
-    bedmethyl  { path { record -> record.drop(1) >> 'methylation/' } }
+    bedmethyl  { path { record -> record[1] >> "methylation/${record[1].name}.gz" } }
+    adenine    { path { record -> record[1] >> "methylation/6mA/${record[0].id}.6mA.genome_wide.bedmethyl.bed.gz" } }
     methylation_bigwig { path { record -> record[0] >> record[1] } }
     dmr        { path { record -> record[1] >> "methylation/dmr/${record[0].id}/" } }
+    difference { path { record -> record.drop(1).flatten() >> "methylation/dmr/${record[0].id}/" } }
     motifs     { path { record -> record.drop(1) >> 'methylation/motifs/' } }
 }

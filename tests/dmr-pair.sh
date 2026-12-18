@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run with the local Winnowmap tools, including bgzip and tabix, on PATH.
+# Run with the local Winnowmap tools, bgzip, tabix, and bigWigToBedGraph on PATH.
 set -euo pipefail
 
 project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,21 +14,24 @@ from pathlib import Path
 
 rng = random.Random(17)
 seq = ''.join(rng.choices('ACGT', k=1500))
-Path('ref.fa').write_text(f'>chr1\n{seq}\n')
-Path('other.fa').write_text(f'>chr1\n{seq}\n')
-adenines = seq.count('A')
-for sample, modified in [('hCENP', 10), ('Igg_mouse', 2), ('unused', 6), ('untagged', None)]:
+seq2 = ''.join(rng.choices('ACGT', k=1500))
+reference = f'>chr1\n{seq}\n>chr2\n{seq2}\n'
+Path('ref.fa').write_text(reference)
+Path('other.fa').write_text(reference)
+for sample, modified in [('hCENP', 10), ('Igg_mouse', 2), ('unused', 6), ('untagged', None), ('different_chr', 6)]:
+    reads = seq2 if sample == 'different_chr' else seq
+    adenines = reads.count('A')
     with Path(f'{sample}.sam').open('w') as output:
         output.write('@HD\tVN:1.6\tSO:unknown\n')
         for read in range(12):
-            fields = [f'{sample}_{read}', 4, '*', 0, 0, '*', '*', 0, 0, seq, 'I' * len(seq)]
+            fields = [f'{sample}_{read}', 4, '*', 0, 0, '*', '*', 0, 0, reads, 'I' * len(reads)]
             if modified is not None:
                 fields.extend(['MM:Z:A+a?,' + ','.join(['0'] * adenines) + ';',
                                'ML:B:C,' + ','.join(['255' if read < modified else '0'] * adenines)])
             output.write('\t'.join(map(str, fields)) + '\n')
 PY
 
-for sample in hCENP Igg_mouse unused untagged; do
+for sample in hCENP Igg_mouse unused untagged different_chr; do
     samtools view -bo "$sample.bam" "$sample.sam"
 done
 samtools faidx ref.fa
@@ -62,10 +65,14 @@ run() {
 
 run baseline || { cat baseline.log; exit 1; }
 test ! -e baseline/methylation/dmr
+if rg -q 'MODKIT_PILEUP \(|MODKIT_PILEUP_CPG_STRANDED' baseline.tsv; then exit 1; fi
+gzip -t baseline/methylation/6mA/hCENP.6mA.genome_wide.bedmethyl.bed.gz
 
 run dmr -params-file dmr.yaml -resume || { cat dmr.log; exit 1; }
-test "$(find dmr/methylation/dmr -name '*.dmr.bed' | wc -l)" -eq 1
-test -s dmr/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed
+test "$(find dmr/methylation/dmr -name '*.dmr.bed.gz' | wc -l)" -eq 1
+gzip -t dmr/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed.gz
+bigWigToBedGraph dmr/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.6mA.difference.bw stdout |
+    awk '$4 > -66.66 || $4 < -66.67 { exit 1 } END { if (NR == 0) exit 1 }'
 test "$(rg -c 'SAMTOOLS_PREPARE_DMR_BEDMETHYL' dmr.tsv)" -eq 2
 awk -F '\t' '/WINNOWMAP_WINNOWMAP|MODKIT_PILEUP_6MA/ { if ($5 != "CACHED") exit 1; seen++ } END { if (seen != 7) exit 1 }' dmr.tsv
 dmr_task=$(find work -name hCENP_vs_Igg_mouse.dmr.bed -type f)
@@ -74,15 +81,16 @@ rg -q -- '--single-code a' "${dmr_task%/*}/.command.sh"
 if rg -q -- '--cpg|--regions-bed' "${dmr_task%/*}/.command.sh"; then exit 1; fi
 
 run regions -params-file regions.yaml -resume || { cat regions.log; exit 1; }
-region_result=regions/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed
-awk -F '\t' 'NR != 1 || $1 != "chr1" || $2 != 0 || $3 != 500 || $4 != "region_one" { exit 1 } END { if (NR != 1) exit 1 }' "$region_result"
+region_result=regions/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed.gz
+gzip -cd "$region_result" | awk -F '\t' 'NR != 1 || $1 != "chr1" || $2 != 0 || $3 != 500 || $4 != "region_one" { exit 1 } END { if (NR != 1) exit 1 }'
 awk -F '\t' '/SAMTOOLS_PREPARE_DMR_BEDMETHYL/ { if ($5 != "CACHED") exit 1; seen++ } END { if (seen != 2) exit 1 }' regions.tsv
 
 # The shared module receives the regions path in task arguments. Its contents
 # must also invalidate the DMR task if the file changes at the same path.
 printf 'chr1\t500\t1000\tregion_two\n' > "region set.bed"
 run changed_regions -params-file regions.yaml -resume || { cat changed_regions.log; exit 1; }
-rg -q $'^chr1\t500\t1000\tregion_two\t' changed_regions/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed
+gzip -cd changed_regions/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed.gz |
+    rg $'^chr1\t500\t1000\tregion_two\t'
 
 cat >> comparisons.csv <<'CSV'
 hCENP_vs_unused,hCENP,unused
@@ -90,9 +98,9 @@ CSV
 cp dmr.yaml dmr_only.yaml
 printf 'methylation:\n  enabled: false\n' >> dmr_only.yaml
 run dmr_only -params-file dmr_only.yaml -resume || { cat dmr_only.log; exit 1; }
-test "$(find dmr_only/methylation/dmr -name '*.dmr.bed' | wc -l)" -eq 2
-test -s dmr_only/methylation/dmr/hCENP_vs_unused/hCENP_vs_unused.dmr.bed
-test ! -e dmr_only/methylation/6mA
+test "$(find dmr_only/methylation/dmr -name '*.dmr.bed.gz' | wc -l)" -eq 2
+test -s dmr_only/methylation/dmr/hCENP_vs_unused/hCENP_vs_unused.dmr.bed.gz
+test ! -e dmr_only/methylation/6mA/hCENP.6mA.unstranded.bw
 test "$(rg -c 'SAMTOOLS_PREPARE_DMR_BEDMETHYL' dmr_only.tsv)" -eq 3
 
 expect_failure() {
@@ -108,9 +116,20 @@ expect_failure() {
 printf 'comparison,sample_a,sample_b\nwrong,hCENP,unknown\n' > comparisons.csv
 expect_failure unknown 'unknown sample ID'
 printf 'comparison,sample_a,sample_b\nwrong,hCENP,untagged\n' > comparisons.csv
-expect_failure no_6ma "no usable genome-wide 6mA pileup for sample 'untagged'"
+run no_6ma -params-file dmr.yaml -resume || { cat no_6ma.log; exit 1; }
+rg -F $'wrong\tskipped_sample_unavailable\thCENP\tok\tuntagged\tmissing_modification_tags\tskipped_no_usable_6mA' no_6ma/methylation/dmr/wrong/wrong.6mA.difference_status.tsv
+test ! -e no_6ma/methylation/dmr/wrong/wrong.6mA.difference.bw
+test ! -e no_6ma/methylation/dmr/wrong/wrong.dmr.bed.gz
 sed 's/Igg_mouse.bam,ref.fa/Igg_mouse.bam,other.fa/' samples.csv > different.csv
 printf 'comparison,sample_a,sample_b\nwrong,hCENP,Igg_mouse\n' > comparisons.csv
 expect_failure different_reference 'requires the same reference FASTA' --samplesheet different.csv
+
+cp samples.csv disjoint.csv
+printf 'different_chr,different_chr.bam,ref.fa\n' >> disjoint.csv
+printf 'comparison,sample_a,sample_b\nseparate,hCENP,different_chr\n' > comparisons.csv
+run separate -params-file dmr_only.yaml --samplesheet disjoint.csv -resume || { cat separate.log; exit 1; }
+rg -F $'separate\tno_shared_usable_positions\thCENP\tok\tdifferent_chr\tok\tskipped_insufficient_data' separate/methylation/dmr/separate/separate.6mA.difference_status.tsv
+test ! -e separate/methylation/dmr/separate/separate.6mA.difference.bw
+test ! -e separate/methylation/dmr/separate/separate.dmr.bed.gz
 
 printf 'DMR pair tests passed\n'
