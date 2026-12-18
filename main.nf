@@ -28,8 +28,7 @@ include { MODKIT_PILEUP as MODKIT_PILEUP_6MA } from './modules/modkit/pileup/mai
 include { MODKIT_PREPARE_METHYLATION_TRACKS } from './modules/local/modkit/prepare_methylation_tracks/main.nf'
 include { MODKIT_BEDMETHYL_BIGWIG } from './modules/local/modkit/compressed_bedmethyl_bigwig/main.nf'
 include { MODKIT_MOTIF_SEARCH } from './modules/local/modkit/indexed_motif_search/main.nf'
-include { MODKIT_DMR_PAIR } from './modules/modkit/dmr_pair/main.nf'
-include { COMPRESS_DMR } from './modules/local/compress_dmr/main.nf'
+include { MODKIT_DMR_PAIR } from './modules/local/modkit/dmr_pair/main.nf'
 include { BEDTOOLS_6MA_DIFFERENCE } from './modules/local/bedtools/6ma_difference/main.nf'
 include { SAMTOOLS_CONSENSUS } from './modules/samtools/consensus/main.nf'
 include { BEDTOOLS_BIGWIG } from './modules/bedtools/bigwig/main.nf'
@@ -202,7 +201,7 @@ def differenceInputs(comparisons, prepared, indexed, statistics) {
     }
     def ready = indexed.toList().map { records -> [ids: records.collect { it[0].id }.toSet()] }
     def scored = statistics.toList().map { records ->
-        records.collectEntries { meta, bed -> [(meta.id): bed.size() ? 'ok' : 'empty_result'] }
+        records.collectEntries { meta, bed, status -> [(meta.id): status.text.trim()] }
     }
     comparisons.combine(by_sample).combine(ready).combine(scored).flatMap { selection, samples, inputs, stats ->
         selection.pairs.collect { pair ->
@@ -246,7 +245,7 @@ def dmrRegions(value) {
         return [:]
     }
     def regions = file(value, checkIfExists: true).toRealPath()
-    // The shared process accepts the BED through ext.args. Hash it as task metadata.
+    // The DMR process accepts the BED through ext.args. Hash it as task metadata.
     def digest = java.security.MessageDigest.getInstance('SHA-256')
     regions.withInputStream { stream ->
         new java.security.DigestInputStream(stream, digest).transferTo(java.io.OutputStream.nullOutputStream())
@@ -630,8 +629,7 @@ workflow {
             SAMTOOLS_PREPARE_DMR_BEDMETHYL(selectDmrSamples(MODKIT_PILEUP_6MA.out.bedmethyl, comparisons))
             dmr_in = dmrPairInputs(comparisons, SAMTOOLS_PREPARE_DMR_BEDMETHYL.out.indexed, regions)
             MODKIT_DMR_PAIR(dmr_in.pair, dmr_in.fasta, 'A')
-            COMPRESS_DMR(MODKIT_DMR_PAIR.out.dmr)
-            ch_dmr = COMPRESS_DMR.out.dmr
+            ch_dmr = MODKIT_DMR_PAIR.out.dmr
             BEDTOOLS_6MA_DIFFERENCE(differenceInputs(
                 comparisons, MODKIT_PREPARE_METHYLATION_TRACKS.out.sixma,
                 SAMTOOLS_PREPARE_DMR_BEDMETHYL.out.indexed, MODKIT_DMR_PAIR.out.dmr

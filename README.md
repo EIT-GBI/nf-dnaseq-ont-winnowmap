@@ -635,9 +635,9 @@ Original inputs and final sample BAMs and indexes are kept.
 
 Allow space for basecalled and trimmed BAMs, FASTQs, reference indexes, Meryl
 files, and per-part BAMs while processing and merging are in flight. The
-shared DMR process retains its declared plain BED in `work/` for resume and
-the pipeline publishes a compressed copy. BigWig conversion and sorting can
-also use temporary disk space.
+DMR task streams its results into gzip and verifies the archive before
+publishing it. Nextflow can reuse that compressed output with `-resume`.
+BigWig conversion and sorting can still use temporary disk space.
 
 From the launch directory, start this monitor before submitting a full run
 and stop it after the run finishes. Substitute your actual work and results

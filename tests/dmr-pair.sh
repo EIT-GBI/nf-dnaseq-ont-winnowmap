@@ -75,17 +75,28 @@ bigWigToBedGraph dmr/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.6mA.d
     awk '$4 > -66.66 || $4 < -66.67 { exit 1 } END { if (NR == 0) exit 1 }'
 test "$(rg -c 'SAMTOOLS_PREPARE_DMR_BEDMETHYL' dmr.tsv)" -eq 2
 awk -F '\t' '/WINNOWMAP_WINNOWMAP|MODKIT_PILEUP_6MA/ { if ($5 != "CACHED") exit 1; seen++ } END { if (seen != 7) exit 1 }' dmr.tsv
-dmr_task=$(find work -name hCENP_vs_Igg_mouse.dmr.bed -type f)
+dmr_task=$(find work -name hCENP_vs_Igg_mouse.dmr.bed.gz -type f)
+test -s "$dmr_task"
+gzip -t "$dmr_task"
+test -z "$(find work -type f \( -name '*.dmr.bed' -o -name '*.dmr.bed.gz.part' \))"
 rg -q -- '--base "A"' "${dmr_task%/*}/.command.sh"
 rg -q -- '--single-code a' "${dmr_task%/*}/.command.sh"
 if rg -q -- '--cpg|--regions-bed' "${dmr_task%/*}/.command.sh"; then exit 1; fi
+
+run dmr_resumed -params-file dmr.yaml -resume || { cat dmr_resumed.log; exit 1; }
+awk -F '\t' '$4 == "MODKIT_DMR_PAIR (hCENP_vs_Igg_mouse)" {
+    if ($5 != "CACHED") exit 1
+    seen++
+} END { if (seen != 1) exit 1 }' dmr_resumed.tsv
+cmp "$dmr_task" dmr_resumed/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed.gz
+test "$(find work -name hCENP_vs_Igg_mouse.dmr.bed.gz -type f | wc -l)" -eq 1
 
 run regions -params-file regions.yaml -resume || { cat regions.log; exit 1; }
 region_result=regions/methylation/dmr/hCENP_vs_Igg_mouse/hCENP_vs_Igg_mouse.dmr.bed.gz
 gzip -cd "$region_result" | awk -F '\t' 'NR != 1 || $1 != "chr1" || $2 != 0 || $3 != 500 || $4 != "region_one" { exit 1 } END { if (NR != 1) exit 1 }'
 awk -F '\t' '/SAMTOOLS_PREPARE_DMR_BEDMETHYL/ { if ($5 != "CACHED") exit 1; seen++ } END { if (seen != 2) exit 1 }' regions.tsv
 
-# The shared module receives the regions path in task arguments. Its contents
+# The DMR process receives the regions path in task arguments. Its contents
 # must also invalidate the DMR task if the file changes at the same path.
 printf 'chr1\t500\t1000\tregion_two\n' > "region set.bed"
 run changed_regions -params-file regions.yaml -resume || { cat changed_regions.log; exit 1; }
@@ -131,5 +142,6 @@ run separate -params-file dmr_only.yaml --samplesheet disjoint.csv -resume || { 
 rg -F $'separate\tno_shared_usable_positions\thCENP\tok\tdifferent_chr\tok\tskipped_insufficient_data' separate/methylation/dmr/separate/separate.6mA.difference_status.tsv
 test ! -e separate/methylation/dmr/separate/separate.6mA.difference.bw
 test ! -e separate/methylation/dmr/separate/separate.dmr.bed.gz
+test -z "$(find work -type f \( -name '*.dmr.bed' -o -name '*.dmr.bed.gz.part' \))"
 
 printf 'DMR pair tests passed\n'
